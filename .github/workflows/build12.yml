@@ -1,0 +1,120 @@
+name: piano-diag
+# v12: workflow-level TOP fix + kernel/fd/image + full artifact upload
+on:
+  workflow_dispatch:
+jobs:
+  diag:
+    runs-on: macos-latest
+    timeout-minutes: 240
+    env:
+      K27_TREE_TOP: '0057'
+    steps:
+      - name: Checkout CI scripts
+        uses: actions/checkout@v4
+      - name: Checkout upstream piano v0.2.2
+        run: git clone --depth 1 --branch v0.2.2 "https://github.com/lenzhang/UniXNU-xiaomipad8pro.git" piano
+      - name: Homebrew deps
+        run: brew install python@3.15 llvm gnu-sed bison mtools dtc zstd nasm mtoc acpica blacktop/tap/ipsw
+      - name: Fetch pinned sources
+        working-directory: piano
+        env:
+          UNIXNU_RESEARCH: ${{ github.workspace }}/piano/out/unixnu-research
+        run: |
+          mkdir -p "$UNIXNU_RESEARCH"
+          python3 scripts/fetch-pins.py
+      - name: Fetch small IPSW members
+        working-directory: piano
+        run: |
+          mkdir -p out/inputs/k273/26C5035r out/inputs/k273/kc
+          URL=$(python3 -c 'import json;print(json.load(open("tooling/repro/pins.json"))["ipsw"]["url"])')
+          python3 -I tooling/k273/ipsw-members.py fetch KernelCache DeviceTree StaticTrustCache Cryptex1,SystemTrustCache Cryptex1,AppTrustCache --url "$URL" --identity k114cap --out out/inputs/k273/26C5035r
+      - name: Decompress kernelcache
+        working-directory: piano
+        run: python3 -I tooling/k273/decompress-kernelcache.py out/inputs/k273/26C5035r/kernelcache.release.mac17j out/inputs/k273/kc/kc273-mac17j.bin
+      - name: KDK substitute tree
+        working-directory: piano
+        run: |
+          bash "${GITHUB_WORKSPACE}/kdk-substitute.sh" out/unixnu-research/xnu /tmp/kdk-headers | tee /tmp/kdk-env.txt
+          grep '^K27_KDK_HEADERS' /tmp/kdk-env.txt >> "$GITHUB_ENV"
+      - name: Stub platform archives
+        working-directory: piano
+        run: |
+          printf 'void dpt_platform_stub(void) {}\n' > /tmp/dpt.c
+          printf 'void cpu_platform_stub(void) {}\n' > /tmp/cpu.c
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=26.0 -c /tmp/dpt.c -o /tmp/dpt.o
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=26.0 -c /tmp/cpu.c -o /tmp/cpu.o
+          mkdir -p out/kernel-build/k27-native-0057/platform/ArmDTPlatform
+          mkdir -p out/kernel-build/k27-native-0057/platform/ArmCpu
+          ar rcs out/kernel-build/k27-native-0057/platform/ArmDTPlatform/libArmDTPlatform.a /tmp/dpt.o
+          ar rcs out/kernel-build/k27-native-0057/platform/ArmCpu/libArmCpu.a /tmp/cpu.o
+      - name: Kernel pass 1
+        working-directory: piano
+        env:
+          UNIXNU_RESEARCH: ${{ github.workspace }}/piano/out/unixnu-research
+        run: |
+          export LD_CLASSIC=$(xcrun -f ld-classic 2>/dev/null || true)
+          [ -x "$LD_CLASSIC" ] || LD_CLASSIC=$(find /Applications -maxdepth 6 -name ld-classic 2>/dev/null | head -1)
+          export LD_CLASSIC_SHA256=$(shasum -a 256 "$LD_CLASSIC" | cut -d' ' -f1)
+          bash tooling/repro/fetch-and-build.sh kernel > /tmp/k1.log 2>&1 || true
+          tail -6 /tmp/k1.log
+      - name: Synthesize recipe jsons
+        working-directory: piano
+        run: |
+          O=out/kernel-build/k27-native-0057/obj/DEVELOPMENT_ARM64_BCM2837
+          python3 - "$O" <<'PY'
+          import json, sys
+          from pathlib import Path
+          o = Path(sys.argv[1])
+          cc = o / 'compile_commands.json'
+          if not cc.is_file():
+              print('no compile_commands.json'); sys.exit(0)
+          db = json.loads(cc.read_text())
+          wanted = {'iokit/DEVELOPMENT/IOPlatformExpert.cpo': o/'iokit/DEVELOPMENT/IOPlatformExpert.cpo.json',
+                    'bsd/DEVELOPMENT/bsd_init.o': o/'bsd/DEVELOPMENT/bsd_init.o.json'}
+          entries = {w: [] for w in wanted}
+          for e in db:
+              f = e.get('file','')
+              for w in wanted:
+                  base = w.split('/')[-1]
+                  src = base.rsplit('.',1)[0]
+                  srcf = src + ('.cpp' if base.endswith('.cpo') else '.c')
+                  if f.endswith(srcf):
+                      entries[w].append({'directory': e.get('directory'), 'command': e.get('command'), 'file': f})
+          for w, out in wanted.items():
+              if out.is_file():
+                  print(w, 'already present'); continue
+              if entries[w]:
+                  out.parent.mkdir(parents=True, exist_ok=True)
+                  out.write_text(json.dumps(entries[w]))
+                  print(w, 'written', len(entries[w]))
+              else:
+                  print(w, 'NO MATCHING', [e['file'] for e in db][:20])
+          PY
+      - name: Kernel pass 2 + fd + image
+        working-directory: piano
+        env:
+          UNIXNU_RESEARCH: ${{ github.workspace }}/piano/out/unixnu-research
+        run: |
+          export LD_CLASSIC=$(xcrun -f ld-classic 2>/dev/null || true)
+          [ -x "$LD_CLASSIC" ] || LD_CLASSIC=$(find /Applications -maxdepth 6 -name ld-classic 2>/dev/null | head -1)
+          export LD_CLASSIC_SHA256=$(shasum -a 256 "$LD_CLASSIC" | cut -d' ' -f1)
+          for step in kernel fd image; do
+            echo "##### STEP $step #####"
+            bash tooling/repro/fetch-and-build.sh "$step" > "/tmp/step-$step.log" 2>&1 || true
+            tail -10 "/tmp/step-$step.log"
+          done
+      - name: Upload all artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: piano-final
+          path: |
+            /tmp/k1.log
+            /tmp/step-kernel.log
+            /tmp/step-fd.log
+            /tmp/step-image.log
+            /tmp/kdk-env.txt
+            piano/out/kernel-build/k27-native-0057/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf
+            piano/out/kernel-build/k27-native-0057/kernel.build-record.json
+            piano/out/ram/
+          if-no-files-found: warn
