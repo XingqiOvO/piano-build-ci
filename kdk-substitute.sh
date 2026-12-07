@@ -24,7 +24,12 @@
 set -euo pipefail
 XNU=${1:?usage: kdk-substitute.sh XNU_SOURCE_DIR OUT_DIR}
 OUT=${2:?usage: kdk-substitute.sh XNU_SOURCE_DIR OUT_DIR}
-REPO=$(cd "$(dirname "$0")/.." && pwd)
+# REPO 优先用当前目录（CI 里脚本在 CI 仓、piano 在 $PWD），退回脚本相对路径
+if [ -f tooling/repro/k27-inputs.py ]; then
+  REPO=$(pwd)
+else
+  REPO=$(cd "$(dirname "$0")/.." && pwd)
+fi
 [ -d "$XNU" ] || { echo "xnu source not found: $XNU" >&2; exit 1; }
 [ -e "$OUT" ] && { echo "$OUT exists" >&2; exit 1; }
 
