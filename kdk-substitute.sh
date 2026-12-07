@@ -65,6 +65,16 @@ curl -sL --fail --max-time 60 -o "$PFX/CoreEntitlements/V2/Kernel.h" "$PD_BASE/K
 # 让 <CoreEntitlements/...> 也能从私有头根解析（部分编译单元只加 PrivateHeaders 到 -I）
 cp -R "$PFX/EXTERNAL_HEADERS/CoreEntitlements/." "$PFX/CoreEntitlements/" 2>/dev/null || true
 
+# TrustCache 接口头：现行 xnu tag 已裁掉 EXTERNAL_HEADERS/TrustCache，但公开旧 tag
+# xnu-8796.101.5 仍完整保留（build-kernel.py 的缓存键 'xnu-trustcache-8796.101.5' 即此）。
+TC_TAG=xnu-8796.101.5
+TC_BASE="https://raw.githubusercontent.com/apple-oss-distributions/xnu/$TC_TAG/EXTERNAL_HEADERS/TrustCache"
+mkdir -p "$PFX/TrustCache" "$PFX/EXTERNAL_HEADERS/TrustCache"
+for f in API.h RawTypes.h Return.h Types.h TypesConfig.h; do
+  curl -sL --fail --max-time 60 -o "$PFX/TrustCache/$f" "$TC_BASE/$f" || { echo "TrustCache/$f download failed" >&2; exit 1; }
+  cp -p "$PFX/TrustCache/$f" "$PFX/EXTERNAL_HEADERS/TrustCache/$f"
+done
+
 # 与官方 stage-kdk-headers.sh 一致：排除 Tightbeam
 find "$OUT" -iname '*Tightbeam*' -prune -exec rm -rf {} + 2>/dev/null || true
 
