@@ -1,0 +1,67 @@
+name: piano-diag
+# stub-archive bootstrap: empty platform archives let the recipes pass link, real ones come after
+on:
+  workflow_dispatch:
+jobs:
+  diag:
+    runs-on: macos-latest
+    timeout-minutes: 150
+    steps:
+      - name: Checkout CI scripts
+        uses: actions/checkout@v4
+      - name: Checkout upstream piano v0.2.2
+        run: git clone --depth 1 --branch v0.2.2 "https://github.com/lenzhang/UniXNU-xiaomipad8pro.git" piano
+      - name: Homebrew deps
+        run: brew install python@3.15 llvm gnu-sed bison mtools dtc zstd nasm mtoc acpica blacktop/tap/ipsw
+      - name: Fetch pinned sources
+        working-directory: piano
+        env:
+          UNIXNU_RESEARCH: ${{ github.workspace }}/piano/out/unixnu-research
+        run: |
+          mkdir -p "$UNIXNU_RESEARCH"
+          python3 scripts/fetch-pins.py
+      - name: Fetch small IPSW members
+        working-directory: piano
+        run: |
+          mkdir -p out/inputs/k273/26C5035r out/inputs/k273/kc
+          URL=$(python3 -c 'import json;print(json.load(open("tooling/repro/pins.json"))["ipsw"]["url"])')
+          python3 -I tooling/k273/ipsw-members.py fetch KernelCache DeviceTree StaticTrustCache Cryptex1,SystemTrustCache Cryptex1,AppTrustCache --url "$URL" --identity k114cap --out out/inputs/k273/26C5035r
+      - name: Decompress kernelcache
+        working-directory: piano
+        run: python3 -I tooling/k273/decompress-kernelcache.py out/inputs/k273/26C5035r/kernelcache.release.mac17j out/inputs/k273/kc/kc273-mac17j.bin
+      - name: KDK substitute tree
+        working-directory: piano
+        run: |
+          bash "${GITHUB_WORKSPACE}/kdk-substitute.sh" out/unixnu-research/xnu /tmp/kdk-headers | tee /tmp/kdk-env.txt
+          grep '^K27_KDK_HEADERS' /tmp/kdk-env.txt >> "$GITHUB_ENV"
+      - name: Stub platform archives (first-pass bootstrap)
+        working-directory: piano
+        run: |
+          for a in ArmDTPlatform/libArmDTPlatform ArmCpu/libArmCpu; do
+            mkdir -p "out/kernel-build/k27-native-0057/platform/$(dirname $a)"
+            ar rcs "out/kernel-build/k27-native-0057/platform/$a.a"
+          done
+          find out/kernel-build/k27-native-0057/platform -name '*.a' -exec ls -la {} \;
+      - name: Kernel attempt
+        working-directory: piano
+        env:
+          UNIXNU_RESEARCH: ${{ github.workspace }}/piano/out/unixnu-research
+          K27_TREE_TOP: '0057'
+        run: |
+          export LD_CLASSIC=$(xcrun -f ld-classic 2>/dev/null || true)
+          [ -x "$LD_CLASSIC" ] || LD_CLASSIC=$(find /Applications -maxdepth 6 -name ld-classic 2>/dev/null | head -1)
+          export LD_CLASSIC_SHA256=$(shasum -a 256 "$LD_CLASSIC" | cut -d' ' -f1)
+          bash tooling/repro/fetch-and-build.sh kernel > /tmp/k.log 2>&1 || true
+          tail -8 /tmp/k.log
+      - name: DIAG3 - results
+        if: always()
+        working-directory: piano
+        run: |
+          L=out/kernel-build/k27-native-0057/compile-recipes.log
+          echo "########## recipe lines: $(wc -l < $L 2>/dev/null) ##########"
+          tail -30 "$L" 2>/dev/null || true
+          echo "########## recipes present? ##########"
+          ls -la out/kernel-build/k27-native-0057/obj/DEVELOPMENT_ARM64_BCM2837/ 2>/dev/null | head -10 || true
+          find out/kernel-build/k27-native-0057/obj -name '*.json' 2>/dev/null | head -10
+          echo "########## kernel built? ##########"
+          find out/kernel-build -name 'mach.development*' -o -name 'kernel-*.macho' 2>/dev/null | head -5
