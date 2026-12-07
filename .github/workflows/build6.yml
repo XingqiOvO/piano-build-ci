@@ -1,0 +1,87 @@
+name: piano-ram-image
+# diagnostic run on macos-15 (acquires runners fast) - experimental, no Apple account
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: 'prep or build'
+        type: choice
+        options: [prep, build]
+        default: prep
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - name: Report runner environment
+        run: |
+          uname -m; sw_vers; xcodebuild -version || true
+          df -g / | tail -1
+      - name: Checkout CI scripts
+        uses: actions/checkout@v4
+      - name: Checkout upstream piano v0.2.2
+        run: git clone --depth 1 --branch v0.2.2 "https://github.com/lenzhang/UniXNU-xiaomipad8pro.git" piano
+      - name: Homebrew deps
+        run: brew install python@3.15 llvm gnu-sed bison mtools dtc zstd nasm mtoc acpica blacktop/tap/ipsw
+      - name: Fetch pinned sources
+        working-directory: piano
+        env:
+          UNIXNU_RESEARCH: ${{ github.workspace }}/piano/out/unixnu-research
+        run: |
+          mkdir -p "$UNIXNU_RESEARCH"
+          python3 scripts/fetch-pins.py
+      - name: Fetch small IPSW members
+        working-directory: piano
+        run: |
+          mkdir -p out/inputs/k273/26C5035r out/inputs/k273/kc
+          URL=$(python3 -c 'import json;print(json.load(open("tooling/repro/pins.json"))["ipsw"]["url"])')
+          python3 -I tooling/k273/ipsw-members.py fetch KernelCache DeviceTree StaticTrustCache Cryptex1,SystemTrustCache Cryptex1,AppTrustCache --url "$URL" --identity k114cap --out out/inputs/k273/26C5035r
+      - name: Decompress kernelcache
+        working-directory: piano
+        run: python3 -I tooling/k273/decompress-kernelcache.py out/inputs/k273/26C5035r/kernelcache.release.mac17j out/inputs/k273/kc/kc273-mac17j.bin
+      - name: Boot DTB
+        working-directory: piano
+        run: |
+          curl -sL --fail -o /tmp/v110.zip "https://github.com/yzddmr6/xiaomipad-8pro-mainline/releases/download/v1.1.0/piano-ubuntu-v1.1.0-boot.zip"
+          echo "ab2df9b8e053d67a742782e1dc5ebf9c038daaf0f41969e1a9352ec7a5ba6067  /tmp/v110.zip" | shasum -a 256 -c -
+          mkdir -p /tmp/v110 && (cd /tmp/v110 && unzip -q -o /tmp/v110.zip)
+          python3 -I tooling/repro/boot-dtb.py /tmp/v110/boot/boot-ram-maintenance.img
+      - name: KDK substitute tree
+        working-directory: piano
+        run: |
+          bash "${GITHUB_WORKSPACE}/kdk-substitute.sh" out/unixnu-research/xnu /tmp/kdk-headers | tee /tmp/kdk-env.txt
+          grep '^K27_KDK_HEADERS' /tmp/kdk-env.txt >> "$GITHUB_ENV"
+      - name: Kernel build attempt
+        if: ${{ inputs.stage == 'build' }}
+        working-directory: piano
+        env:
+          UNIXNU_RESEARCH: ${{ github.workspace }}/piano/out/unixnu-research
+          K27_TREE_TOP: '0057'
+        run: |
+          export LD_CLASSIC=$(xcrun -f ld-classic 2>/dev/null || true)
+          [ -x "$LD_CLASSIC" ] || LD_CLASSIC=$(find /Applications -maxdepth 6 -name ld-classic 2>/dev/null | head -1)
+          export LD_CLASSIC_SHA256=$(shasum -a 256 "$LD_CLASSIC" | cut -d' ' -f1)
+          bash tooling/repro/fetch-and-build.sh kernel 2>&1 | tee /tmp/kernel-build.log || true
+          tail -40 /tmp/kernel-build.log
+      - name: Collect build diagnostics
+        if: always()
+        working-directory: piano
+        run: |
+          {
+            echo "=== logs ==="
+            for f in $(find out/kernel-build -name '*.log' 2>/dev/null | head -12); do
+              echo "==== $f ===="; tail -100 "$f"
+            done
+            echo "=== ram ==="
+            ls -la out/ram/ 2>/dev/null || true
+          } > /tmp/buildlogs.txt 2>&1 || true
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: piano-build6-${{ inputs.stage }}
+          path: |
+            /tmp/kdk-env.txt
+            /tmp/kernel-build.log
+            /tmp/buildlogs.txt
+          if-no-files-found: warn
