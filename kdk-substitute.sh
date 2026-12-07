@@ -55,6 +55,16 @@ copy_h "$XNU/EXTERNAL_HEADERS" "$PFX/EXTERNAL_HEADERS"
 # usr/include 侧
 copy_h "$XNU/libsyscall" "$OUT/usr/include/sys"
 
+# CoreEntitlements V2 接口头：公开 xnu 只有扁平头，不包含 V2/ 目录（libkern/amfi/amfi.h 需要）。
+# PureDarwin 提供了这两个公开 stub（转发到公开扁平头 + 声明 CEContext_t/CEKernelAPI_t）。
+PD_COMMIT=49d75f3d63deb36e03f02fe5d6a63bf03fdad3d7
+PD_BASE="https://raw.githubusercontent.com/PureDarwin/PureDarwin/$PD_COMMIT/src/Kernel/xnu/EXTERNAL_HEADERS/CoreEntitlements/V2"
+mkdir -p "$PFX/CoreEntitlements/V2"
+curl -sL --fail --max-time 60 -o "$PFX/CoreEntitlements/V2/API.h" "$PD_BASE/API.h" || { echo "CoreEntitlements V2/API.h download failed" >&2; exit 1; }
+curl -sL --fail --max-time 60 -o "$PFX/CoreEntitlements/V2/Kernel.h" "$PD_BASE/Kernel.h" || { echo "CoreEntitlements V2/Kernel.h download failed" >&2; exit 1; }
+# 让 <CoreEntitlements/...> 也能从私有头根解析（部分编译单元只加 PrivateHeaders 到 -I）
+cp -R "$PFX/EXTERNAL_HEADERS/CoreEntitlements/." "$PFX/CoreEntitlements/" 2>/dev/null || true
+
 # 与官方 stage-kdk-headers.sh 一致：排除 Tightbeam
 find "$OUT" -iname '*Tightbeam*' -prune -exec rm -rf {} + 2>/dev/null || true
 
