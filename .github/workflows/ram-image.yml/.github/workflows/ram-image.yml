@@ -1,0 +1,107 @@
+name: piano-ram-image
+# 免费 arm64 macOS runner 上构建 macOS 27.3 RAM 启动镜像（实验性、无 Apple 账号方案）
+# 触发: Actions -> Run workflow -> stage=prep (先) / build (再)
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: 'prep = 环境+输入+KDK替代品; build = 继续跑内核构建'
+        type: choice
+        options: [prep, build]
+        default: prep
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - name: Report runner environment
+        run: |
+          uname -m; sw_vers; xcodebuild -version || true
+          df -g / | tail -1
+          xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || echo "no iphoneos sdk"
+          ls /usr/bin/ld-classic >/dev/null 2>&1 && /usr/bin/ld-classic -v || echo "no /usr/bin/ld-classic"
+
+      - name: Checkout CI scripts (this repo)
+        uses: actions/checkout@v4
+
+      - name: Checkout upstream piano v0.2.2
+        run: |
+          git clone --depth 1 --branch v0.2.2 \
+            "https://github.com/lenzhang/UniXNU-xiaomipad8pro.git" piano
+
+      - name: Homebrew deps
+        run: |
+          brew install python@3.15 llvm gnu-sed bison mtools dtc zstd nasm mtoc acpica blacktop/tap/ipsw
+
+      - name: Host check (baseline truth)
+        working-directory: piano
+        run: bash tooling/repro/check-host.sh || true
+
+      - name: Fetch pinned sources (public repos only)
+        working-directory: piano
+        env:
+          UNIXNU_RESEARCH: ${{ github.workspace }}/piano/out/unixnu-research
+        run: |
+          mkdir -p "$UNIXNU_RESEARCH"
+          python3 scripts/fetch-pins.py
+
+      - name: Fetch small IPSW members only (skip 14GB OS images)
+        working-directory: piano
+        run: |
+          mkdir -p out/inputs/k273/26C5035r out/inputs/k273/kc
+          URL=$(python3 -c 'import json;print(json.load(open("tooling/repro/pins.json"))["ipsw"]["url"])')
+          python3 -I tooling/k273/ipsw-members.py fetch \
+            KernelCache DeviceTree StaticTrustCache Cryptex1,SystemTrustCache Cryptex1,AppTrustCache \
+            --url "$URL" --identity k114cap --out out/inputs/k273/26C5035r
+
+      - name: Decompress kernelcache (native compression_tool)
+        working-directory: piano
+        run: |
+          python3 -I tooling/k273/decompress-kernelcache.py \
+            out/inputs/k273/26C5035r/kernelcache.release.mac17j \
+            out/inputs/k273/kc/kc273-mac17j.bin
+
+      - name: Boot DTB from Ubuntu v1.1.0 maintenance image
+        working-directory: piano
+        run: |
+          curl -sL --fail -o /tmp/v110.zip "https://github.com/yzddmr6/xiaomipad-8pro-mainline/releases/download/v1.1.0/piano-ubuntu-v1.1.0-boot.zip"
+          echo "ab2df9b8e053d67a742782e1dc5ebf9c038daaf0f41969e1a9352ec7a5ba6067  /tmp/v110.zip" | shasum -a 256 -c -
+          mkdir -p /tmp/v110 && (cd /tmp/v110 && unzip -q -o /tmp/v110.zip)
+          python3 -I tooling/repro/boot-dtb.py /tmp/v110/boot/boot-ram-maintenance.img
+
+      - name: KDK substitute tree (public xnu headers) + digest
+        working-directory: piano
+        run: |
+          bash "${GITHUB_WORKSPACE}/kdk-substitute.sh" out/unixnu-research/xnu /tmp/kdk-headers | tee /tmp/kdk-env.txt
+          grep '^K27_KDK_HEADERS' /tmp/kdk-env.txt >> "$GITHUB_ENV"
+
+      - name: Dry-run the official build wrapper
+        working-directory: piano
+        env:
+          UNIXNU_RESEARCH: ${{ github.workspace }}/piano/out/unixnu-research
+        run: bash tooling/repro/fetch-and-build.sh --dry-run 2>&1 | tee /tmp/dryrun.log || true
+
+      - name: Kernel build attempt (stage=build only)
+        if: ${{ inputs.stage == 'build' }}
+        working-directory: piano
+        env:
+          UNIXNU_RESEARCH: ${{ github.workspace }}/piano/out/unixnu-research
+        run: |
+          export LD_CLASSIC=$( [ -x /usr/bin/ld-classic ] && echo /usr/bin/ld-classic || command -v ld-classic )
+          export LD_CLASSIC_SHA256=$(shasum -a 256 "$LD_CLASSIC" | cut -d' ' -f1)
+          bash tooling/repro/fetch-and-build.sh kernel 2>&1 | tee /tmp/kernel-build.log || true
+          tail -80 /tmp/kernel-build.log
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: piano-prep-${{ inputs.stage }}
+          path: |
+            /tmp/kdk-env.txt
+            /tmp/dryrun.log
+            /tmp/kernel-build.log
+            piano/out/inputs/piano-boot.dtb
+            piano/out/inputs/k273/kc/kc273-mac17j.bin
+          if-no-files-found: warn
