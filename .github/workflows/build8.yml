@@ -1,0 +1,58 @@
+name: piano-diag
+# diag2: full grep of compile errors in the recipe log
+on:
+  workflow_dispatch:
+jobs:
+  diag:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout CI scripts
+        uses: actions/checkout@v4
+      - name: Checkout upstream piano v0.2.2
+        run: git clone --depth 1 --branch v0.2.2 "https://github.com/lenzhang/UniXNU-xiaomipad8pro.git" piano
+      - name: Homebrew deps
+        run: brew install python@3.15 llvm gnu-sed bison mtools dtc zstd nasm mtoc acpica blacktop/tap/ipsw
+      - name: Fetch pinned sources
+        working-directory: piano
+        env:
+          UNIXNU_RESEARCH: ${{ github.workspace }}/piano/out/unixnu-research
+        run: |
+          mkdir -p "$UNIXNU_RESEARCH"
+          python3 scripts/fetch-pins.py
+      - name: Fetch small IPSW members
+        working-directory: piano
+        run: |
+          mkdir -p out/inputs/k273/26C5035r out/inputs/k273/kc
+          URL=$(python3 -c 'import json;print(json.load(open("tooling/repro/pins.json"))["ipsw"]["url"])')
+          python3 -I tooling/k273/ipsw-members.py fetch KernelCache DeviceTree StaticTrustCache Cryptex1,SystemTrustCache Cryptex1,AppTrustCache --url "$URL" --identity k114cap --out out/inputs/k273/26C5035r
+      - name: Decompress kernelcache
+        working-directory: piano
+        run: python3 -I tooling/k273/decompress-kernelcache.py out/inputs/k273/26C5035r/kernelcache.release.mac17j out/inputs/k273/kc/kc273-mac17j.bin
+      - name: KDK substitute tree
+        working-directory: piano
+        run: |
+          bash "${GITHUB_WORKSPACE}/kdk-substitute.sh" out/unixnu-research/xnu /tmp/kdk-headers | tee /tmp/kdk-env.txt
+          grep '^K27_KDK_HEADERS' /tmp/kdk-env.txt >> "$GITHUB_ENV"
+      - name: Kernel attempt
+        working-directory: piano
+        env:
+          UNIXNU_RESEARCH: ${{ github.workspace }}/piano/out/unixnu-research
+          K27_TREE_TOP: '0057'
+        run: |
+          export LD_CLASSIC=$(xcrun -f ld-classic 2>/dev/null || true)
+          [ -x "$LD_CLASSIC" ] || LD_CLASSIC=$(find /Applications -maxdepth 6 -name ld-classic 2>/dev/null | head -1)
+          export LD_CLASSIC_SHA256=$(shasum -a 256 "$LD_CLASSIC" | cut -d' ' -f1)
+          bash tooling/repro/fetch-and-build.sh kernel > /tmp/k.log 2>&1 || true
+          tail -5 /tmp/k.log
+      - name: DIAG2 - grep all errors from recipe log
+        if: always()
+        working-directory: piano
+        run: |
+          L=out/kernel-build/k27-native-0057/compile-recipes.log
+          echo "########## recipe log lines: $(wc -l < $L 2>/dev/null) ##########"
+          grep -n -B3 -A12 "error:" "$L" 2>/dev/null | head -150 || echo "(no error: lines)"
+          echo "########## CoreEntitlements mentions ##########"
+          grep -n "CoreEntitlements" "$L" 2>/dev/null | head -10 || echo "(none)"
+          echo "########## first 60 lines ##########"
+          head -60 "$L" 2>/dev/null
