@@ -1,0 +1,109 @@
+name: piano-diag
+# v14: kernel + fd + image, seed/trust from release
+on:
+  workflow_dispatch:
+jobs:
+  diag:
+    runs-on: macos-latest
+    timeout-minutes: 240
+    env:
+      K27_TREE_TOP: '0066'
+    steps:
+      - name: Checkout CI scripts
+        uses: actions/checkout@v4
+      - name: Checkout upstream piano v0.2.2
+        run: git clone --depth 1 --branch v0.2.2 "https://github.com/lenzhang/UniXNU-xiaomipad8pro.git" piano
+      - name: Homebrew deps
+        run: brew install python@3.15 llvm gnu-sed bison mtools dtc zstd nasm mtoc acpica blacktop/tap/ipsw
+      - name: Fetch pinned sources
+        working-directory: piano
+        env:
+          UNIXNU_RESEARCH: ${{ github.workspace }}/piano/out/unixnu-research
+        run: |
+          mkdir -p "$UNIXNU_RESEARCH"
+          python3 scripts/fetch-pins.py
+      - name: Fetch small IPSW members
+        working-directory: piano
+        run: |
+          mkdir -p out/inputs/k273/26C5035r out/inputs/k273/kc
+          URL=$(python3 -c 'import json;print(json.load(open("tooling/repro/pins.json"))["ipsw"]["url"])')
+          python3 -I tooling/k273/ipsw-members.py fetch KernelCache DeviceTree StaticTrustCache Cryptex1,SystemTrustCache Cryptex1,AppTrustCache --url "$URL" --identity k114cap --out out/inputs/k273/26C5035r
+      - name: Decompress kernelcache
+        working-directory: piano
+        run: python3 -I tooling/k273/decompress-kernelcache.py out/inputs/k273/26C5035r/kernelcache.release.mac17j out/inputs/k273/kc/kc273-mac17j.bin
+      - name: Boot DTB
+        working-directory: piano
+        run: |
+          curl -sL --fail -o /tmp/v110.zip "https://github.com/yzddmr6/xiaomipad-8pro-mainline/releases/download/v1.1.0/piano-ubuntu-v1.1.0-boot.zip"
+          echo "ab2df9b8e053d67a742782e1dc5ebf9c038daaf0f41969e1a9352ec7a5ba6067  /tmp/v110.zip" | shasum -a 256 -c -
+          mkdir -p /tmp/v110 && (cd /tmp/v110 && unzip -q -o /tmp/v110.zip)
+          python3 -I tooling/repro/boot-dtb.py /tmp/v110/boot/boot-ram-maintenance.img /tmp/piano-boot.dtb
+          echo "PIANO_DTB=/tmp/piano-boot.dtb" >> "$GITHUB_ENV"
+      - name: Download seed + trust bundle from release
+        working-directory: piano
+        run: |
+          mkdir -p out/inputs
+          curl -sL --fail -o out/inputs/scratch-data.img "https://github.com/XingqiOvO/piano-build-ci/releases/download/v0.1-seed/scratch-data.img"
+          curl -sL --fail -o out/inputs/kernel.macho.trustcache "https://github.com/XingqiOvO/piano-build-ci/releases/download/v0.1-seed/kernel.macho.trustcache"
+          ls -la out/inputs/scratch-data.img out/inputs/kernel.macho.trustcache
+          echo "K273_BASE_TRUST=${{ github.workspace }}/piano/out/inputs/kernel.macho.trustcache" >> "$GITHUB_ENV"
+      - name: KDK substitute tree
+        working-directory: piano
+        run: |
+          bash "${GITHUB_WORKSPACE}/kdk-substitute.sh" out/unixnu-research/xnu /tmp/kdk-headers | tee /tmp/kdk-env.txt
+          grep '^K27_KDK_HEADERS' /tmp/kdk-env.txt >> "$GITHUB_ENV"
+      - name: Stub platform archives
+        working-directory: piano
+        run: |
+          printf 'void dpt_platform_stub(void) {}\n' > /tmp/dpt.c
+          printf 'void cpu_platform_stub(void) {}\n' > /tmp/cpu.c
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=26.0 -c /tmp/dpt.c -o /tmp/dpt.o
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=26.0 -c /tmp/cpu.c -o /tmp/cpu.o
+          mkdir -p out/kernel-build/k27-native-0066/platform/ArmDTPlatform
+          mkdir -p out/kernel-build/k27-native-0066/platform/ArmCpu
+          ar rcs out/kernel-build/k27-native-0066/platform/ArmDTPlatform/libArmDTPlatform.a /tmp/dpt.o
+          ar rcs out/kernel-build/k27-native-0066/platform/ArmCpu/libArmCpu.a /tmp/cpu.o
+      - name: Kernel build
+        working-directory: piano
+        env:
+          UNIXNU_RESEARCH: ${{ github.workspace }}/piano/out/unixnu-research
+        run: |
+          export LD_CLASSIC=$(xcrun -f ld-classic 2>/dev/null || true)
+          [ -x "$LD_CLASSIC" ] || LD_CLASSIC=$(find /Applications -maxdepth 6 -name ld-classic 2>/dev/null | head -1)
+          export LD_CLASSIC_SHA256=$(shasum -a 256 "$LD_CLASSIC" | cut -d' ' -f1)
+          bash tooling/repro/fetch-and-build.sh kernel > /tmp/step-kernel.log 2>&1 || true
+          tail -12 /tmp/step-kernel.log
+          K=$(find out/kernel-build -name 'mach.development.bcm2837.unstripped.noctf' | head -1)
+          echo "K273_KERNEL=$K" >> "$GITHUB_ENV"
+      - name: FD build
+        working-directory: piano
+        env:
+          UNIXNU_RESEARCH: ${{ github.workspace }}/piano/out/unixnu-research
+        run: |
+          bash tooling/repro/fetch-and-build.sh fd > /tmp/step-fd.log 2>&1 || true
+          tail -12 /tmp/step-fd.log
+      - name: Image build
+        working-directory: piano
+        env:
+          UNIXNU_RESEARCH: ${{ github.workspace }}/piano/out/unixnu-research
+          K273_ROOT_PART: linux_data
+          PIANO_GPU: '2'
+          PIANO_RESET_AFTER: '900'
+        run: |
+          bash tooling/repro/fetch-and-build.sh image > /tmp/step-image.log 2>&1 || true
+          tail -30 /tmp/step-image.log
+          echo "########## ram outputs ##########"
+          ls -la out/ram/ 2>/dev/null || true
+      - name: Upload all
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: piano-build14
+          path: |
+            /tmp/step-kernel.log
+            /tmp/step-fd.log
+            /tmp/step-image.log
+            /tmp/kdk-env.txt
+            /tmp/piano-boot.dtb
+            piano/out/ram/
+          if-no-files-found: warn
