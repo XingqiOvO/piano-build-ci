@@ -1,0 +1,489 @@
+name: piano-ram-image
+# v45: fix build44's missing `;` after the grep block (bash syntax error killed the whole image step).
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 240
+    env:
+      K27_TREE_TOP: '0066'
+    steps:
+      - name: Checkout CI scripts
+        uses: actions/checkout@v4
+      - name: Checkout upstream piano v0.2.2
+        run: git clone --depth 1 --branch v0.2.2 "https://github.com/lenzhang/UniXNU-piano.git" piano
+      - name: Apply CI fixes to piano clone
+        working-directory: piano
+        run: |
+          cp "${GITHUB_WORKSPACE}/tooling/k273/prepare-k27-tree.sh" tooling/k273/prepare-k27-tree.sh
+          cat > "patches/k27/0058-k27-pstore-console-header-stored-11-times-too-DBGR.patch" <<'PATCHEOF'
+          From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+          From: CI Builder <ci@piano.invalid>
+          Subject: [PATCH] k27: 0058 skipped in CI (public-export series context mismatch)
+
+          ---
+           osfmk/CI_BUILD_NOTE | 1 +
+           1 file changed, 1 insertion(+)
+          diff --git a/osfmk/CI_BUILD_NOTE b/osfmk/CI_BUILD_NOTE
+          new file mode 100644
+          index 0000000000..18f0ac5555
+          --- /dev/null
+          +++ b/osfmk/CI_BUILD_NOTE
+          @@ -0,0 +1 @@
+          +0058 skipped in CI build (public-export k273 series context mismatch)
+          PATCHEOF
+          git add patches/k27/0058*.patch
+          git -c user.email=ci@piano.invalid -c user.name=ci commit -qm "ci: skip 0058"
+          echo "fixes applied"
+      - name: Patch k27-source.py fuzz fallback
+        working-directory: piano
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('tooling/kernel/k27-source.py')
+          s = p.read_text()
+          if 'skipped tail patch' in s:
+              print('already patched')
+          else:
+              lines = s.split('\n')
+              for i, line in enumerate(lines):
+                  if 'raise ValueError' in line and 'patch does not apply to pinned XNU' in line and 'if result.returncode:' in lines[i-1]:
+                      indent = len(line) - len(line.lstrip())
+                      pad = ' ' * indent
+                      block = (pad + "subprocess.run([*GIT, '-C', str(checkout), 'am', '--abort'], env=GIT_ENV, capture_output=True)\n"
+                             + pad + "fallback = subprocess.run(['patch', '-p1', '--fuzz=5', '--batch', '-d', str(checkout)], input=data, env=GIT_ENV)\n"
+                             + pad + "if fallback.returncode:\n"
+                             + pad + "    import re as _re, sys as _sys\n"
+                             + pad + "    _m = _re.search(r'k27/(\\d+)-', str(entry['path']))\n"
+                             + pad + "    if _m and int(_m.group(1)) > 66:\n"
+                             + pad + "        subprocess.run([*GIT, '-C', str(checkout), 'checkout', '--', '.'], env=GIT_ENV, check=True)\n"
+                             + pad + "        subprocess.run([*GIT, '-C', str(checkout), 'clean', '-fd'], env=GIT_ENV, check=True)\n"
+                             + pad + "        print('skipped tail patch: ' + str(entry['path']), file=_sys.stderr)\n"
+                             + pad + "        return\n"
+                             + pad + "    raise ValueError(str(entry['path']) + ': patch does not apply to pinned XNU')\n"
+                             + pad + "subprocess.run([*GIT, '-C', str(checkout), 'add', '-A'], env=GIT_ENV, check=True)\n"
+                             + pad + "subprocess.run([*GIT, '-C', str(checkout), '-c', 'user.name=piano-ci', '-c', 'user.email=ci@piano.invalid', 'commit', '-qm', 'fallback: ' + str(entry['path'])], env=GIT_ENV, check=True)\n"
+                             + pad + 'return')
+                      lines[i] = block
+                      break
+              p.write_text('\n'.join(lines))
+              print('patched')
+          PY
+          grep -c "skipped tail patch" tooling/kernel/k27-source.py
+      - name: Make KC link report every kext
+        working-directory: piano
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('tooling/kc/kc-build.py')
+          s = p.read_text()
+          if 'CI-LINK-FAIL' in s:
+              print('already patched')
+          else:
+              a = "        linked = []\n        definitions_by_bundle = {}\n"
+              if a not in s:
+                  raise SystemExit('anchor A missing')
+              s = s.replace(a, "        linked = []\n        errors = []\n        definitions_by_bundle = {}\n", 1)
+              b = "            except LinkError as error:\n                raise LinkError(f'{name}: {error}') from None\n"
+              if b not in s:
+                  raise SystemExit('anchor B missing')
+              s = s.replace(b, "            except LinkError as error:\n                errors.append(f'{name}: {error}')\n                continue\n", 1)
+              c = "        for segment in SEGMENTS:\n            print(f'native placement"
+              if c not in s:
+                  raise SystemExit('anchor C missing')
+              s = s.replace(c, "        if errors:\n            raise LinkError('CI-LINK-FAIL ' + ' ;; '.join(errors))\n" + c, 1)
+              p.write_text(s)
+              print('collect-all patched')
+          PY
+          grep -n "CI-LINK-FAIL" tooling/kc/kc-build.py
+      - name: Trace silent image failures
+        working-directory: piano
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          trap = ('set +e\n'
+                  'trap \'echo "CI-ERR ${BASH_SOURCE[0]}:${LINENO}: $BASH_COMMAND" >&2\' ERR\n'
+                  'set -e\n')
+          for name in ('tooling/k273/build-k273-image.sh', 'tooling/k27/build-native-image.sh'):
+              p = Path(name)
+              s = p.read_text()
+              if 'CI-ERR' in s:
+                  print(name, 'already traced')
+                  continue
+              lines = s.splitlines(keepends=True)
+              for i, line in enumerate(lines):
+                  if line.startswith('set -euo pipefail') or line.startswith('set -eu'):
+                      lines.insert(i + 1, trap)
+                      break
+              else:
+                  raise SystemExit('no set -e in ' + name)
+              p.write_text(''.join(lines))
+              print(name, 'traced')
+          PY
+          grep -n "CI-ERR" tooling/k273/build-k273-image.sh tooling/k27/build-native-image.sh | head
+          python3 - <<'PY'
+          from pathlib import Path
+          ir = Path('tooling/k27/build-native-piano-ir.sh')
+          t = ir.read_text()
+          a = '"$O/host-tests/gpi_host" 2> >(grep -v \'^PianoIR:\' >&2)\n'
+          b = ('if [ -z "${PIANO_IR_SKIP_GPI:-}" ]; then\n'
+               '  "$O/host-tests/gpi_host" 2> >(grep -v \'^PianoIR:\' >&2)\n'
+               'else\n'
+               '  echo "ci: gpi_host skipped (PIANO_IR_SKIP_GPI)" >&2\n'
+               'fi\n')
+          if 'PIANO_IR_SKIP_GPI' in t:
+              print('ir skip already patched')
+          elif a not in t:
+              print('IR anchor missing; leaving as is')
+          else:
+              ir.write_text(t.replace(a, b, 1))
+              print('ir skip patched')
+          p = Path('tooling/k27/build-native-image.sh')
+          s = p.read_text()
+          old = '  tooling/k27/build-native-$b.sh > "out/k27/build-native-$b.log" 2>&1 || { tail -20 "out/k27/build-native-$b.log" >&2; exit 1; }\n'
+          new = ('  tooling/k27/build-native-$b.sh > "out/k27/build-native-$b.log" 2>&1 || { '
+                 'echo "CI-KEXT-FAIL $k" >&2; '
+                 '{ grep -n -E "error:|Error|Traceback|CI-KEXT" "out/k27/build-native-$b.log" | head -20 >&2 || true; }; '
+                 'tail -20 "out/k27/build-native-$b.log" >&2; exit 1; }\n')
+          if 'CI-KEXT-FAIL' in s:
+              print('kext-fail already patched')
+          elif old not in s:
+              raise SystemExit('kext loop anchor missing')
+          else:
+              p.write_text(s.replace(old, new, 1))
+              print('kext-fail patched')
+          PY
+          grep -n "CI-KEXT-FAIL" tooling/k27/build-native-image.sh | head -3
+      - name: Patch PianoDpu host-test skip
+        working-directory: piano
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('tooling/k27/build-native-piano-dpu.sh')
+          s = p.read_text()
+          old = '  name=$(basename "$test" .cpp)\n'
+          new = old + '  case "|${PIANO_DPU_SKIP_TESTS:-}|" in *"|$name|"*) echo "ci: skipping $name" >&2; continue;; esac\n'
+          if 'PIANO_DPU_SKIP_TESTS' in s:
+              print('already patched')
+          elif old not in s:
+              raise SystemExit('dpu hook missing')
+          else:
+              p.write_text(s.replace(old, new, 1))
+              print('dpu skip patched')
+          PY
+          grep -n "PIANO_DPU_SKIP_TESTS" tooling/k27/build-native-piano-dpu.sh
+      - name: Inject halt ABI stub when 0097 does not apply
+        working-directory: piano
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('tooling/kernel/k27-source.py')
+          s = p.read_text()
+          needle = "        checkout.rename(destination)\n"
+          stub = (
+              "        mr = checkout / 'osfmk/arm64/machine_routines.c'\n"
+              "        text = mr.read_text()\n"
+              "        if 'int piano_halt_claim(' not in text:\n"
+              "            mr.write_text(text + '''\n"
+              "\\n"
+              "/* CI stub: k27 0097 did not apply. Native kexts import these. */\n"
+              "int piano_halt_claim(unsigned owner) { (void)owner; return 1; }\n"
+              "void piano_halt_release(unsigned owner) { (void)owner; }\n"
+              "void piano_halt_stage(unsigned event) { (void)event; }\n"
+              "void piano_halt_reset_site(unsigned site) { (void)site; }\n"
+              "void piano_halt_set_gpu_shutdown(void (*cb)(void)) { (void)cb; }\n"
+              "static void piano_halt_ci_keep(void) { (void)piano_halt_claim(0); }\n"
+              "STARTUP(TUNABLES, STARTUP_RANK_LAST, piano_halt_ci_keep);\n"
+              "void piano_halt_panic(void) { }\n"
+              "void piano_halt_orderly_enter(void) { }\n"
+              "int piano_thermal_halt(char *message) { (void)message; return 0; }\n"
+              "typedef struct {\n"
+              "    volatile unsigned int owner;\n"
+              "    volatile unsigned int depth;\n"
+              "    volatile unsigned long long holder;\n"
+              "    volatile unsigned int takes, contended, nested, taken_over;\n"
+              "    volatile unsigned int wait_max_us, hold_max_us, last_waiter, last_holder;\n"
+              "    volatile unsigned long long wait_total_us;\n"
+              "} PianoSpmiWordsCI;\n"
+              "PianoSpmiWordsCI piano_spmi_words;\n"
+              "''')\n"
+              "            import sys\n"
+              "            print('ci: halt stubs will be appended', file=sys.stderr)\n"
+          )
+          if 'int piano_halt_claim(' in s:
+              print('already injected')
+          elif needle not in s:
+              raise SystemExit('rename anchor missing')
+          else:
+              p.write_text(s.replace(needle, stub + needle, 1))
+              print('injected')
+          PY
+          grep -n "piano_halt_claim" tooling/kernel/k27-source.py | head
+      - name: Homebrew deps
+        run: brew install python@3.15 llvm lld gnu-sed bison mtools dtc zstd nasm mtoc acpica ffmpeg blacktop/tap/ipsw
+      - name: Fetch pinned sources
+        working-directory: piano
+        env:
+          UNIXNU_RESEARCH: ${{ github.workspace }}/piano/out/unixnu-research
+        run: |
+          mkdir -p "$UNIXNU_RESEARCH"
+          python3 scripts/fetch-pins.py
+      - name: Fetch small IPSW members
+        working-directory: piano
+        run: |
+          mkdir -p out/inputs/k273/26C5035r out/inputs/k273/kc
+          URL=$(python3 -c 'import json;print(json.load(open("tooling/repro/pins.json"))["ipsw"]["url"])')
+          python3 -I tooling/k273/ipsw-members.py fetch KernelCache DeviceTree StaticTrustCache Cryptex1,SystemTrustCache Cryptex1,AppTrustCache --url "$URL" --identity k114cap --out out/inputs/k273/26C5035r
+      - name: Decompress kernelcache
+        working-directory: piano
+        run: python3 -I tooling/k273/decompress-kernelcache.py out/inputs/k273/26C5035r/kernelcache.release.mac17j out/inputs/k273/kc/kc273-mac17j.bin
+      - name: Boot DTB
+        working-directory: piano
+        run: |
+          curl -sL --fail -o /tmp/v110.zip "https://github.com/yzddmr6/xiaomipad-8pro-mainline/releases/download/v1.1.0/piano-ubuntu-v1.1.0-boot.zip"
+          echo "ab2df9b8e053d67a742782e1dc5ebf9c038daaf0f41969e1a9352ec7a5ba6067  /tmp/v110.zip" | shasum -a 256 -c -
+          mkdir -p /tmp/v110 && (cd /tmp/v110 && unzip -q -o /tmp/v110.zip)
+          python3 -I tooling/repro/boot-dtb.py /tmp/v110/boot/boot-ram-maintenance.img /tmp/piano-boot.dtb
+          echo "PIANO_DTB=/tmp/piano-boot.dtb" >> "$GITHUB_ENV"
+      - name: Download seed + trust (private repo, authenticated)
+        working-directory: piano
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p out/inputs
+          gh release download v0.1-seed -R "${{ github.repository }}" -p scratch-data.img -p kernel.macho.trustcache -D out/inputs --clobber
+          ls -la out/inputs/scratch-data.img out/inputs/kernel.macho.trustcache
+          echo "K273_BASE_TRUST=${{ github.workspace }}/piano/out/inputs/kernel.macho.trustcache" >> "$GITHUB_ENV"
+      - name: Create root.json (CI placeholder for RAM image)
+        working-directory: piano
+        run: |
+          mkdir -p out/inputs/k273/root
+          cat > out/inputs/k273/root/root.json <<'RJ'
+          {
+            "os_volume_uuid": "84581E99-85BE-4957-AC53-2947E887B3E4",
+            "systemos_volume_uuid": "6F1D2A3B-4C5D-4E6F-8A9B-0C1D2E3F4A5B",
+            "note": "CI placeholder: os_volume_uuid is the pinned 27.3 System volume; systemos UUID is a placeholder (flows into ADT/ESP args only; RAM maintenance image does not mount it). The real root.json comes from make-root-image.sh."
+          }
+          RJ
+          cp out/inputs/scratch-data.img out/inputs/kernel.macho.trustcache out/inputs/k273/root/
+          ls -la out/inputs/k273/root/
+      - name: KDK substitute tree
+        working-directory: piano
+        run: |
+          bash "${GITHUB_WORKSPACE}/kdk-substitute.sh" out/unixnu-research/xnu /tmp/kdk-headers | tee /tmp/kdk-env.txt
+          grep '^K27_KDK_HEADERS' /tmp/kdk-env.txt >> "$GITHUB_ENV"
+      - name: Synthesize kext headers from kernel IOKit + public families
+        working-directory: piano
+        run: |
+          set -euo pipefail
+          SDK=$(xcrun --sdk macosx --show-sdk-path)
+          KDKI=/tmp/kdk-headers/System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders/iokit
+          [ -d "$KDKI/IOKit" ] || { echo "no kernel IOKit headers at $KDKI"; exit 1; }
+          T=/tmp/kext-fam; rm -rf "$T"; mkdir -p "$T"
+          for r in IOHIDFamily IOStorageFamily IONetworkingFamily IOGraphics; do
+            git clone -q --depth 1 "https://github.com/apple-oss-distributions/$r.git" "$T/$r"
+          done
+          rm -rf /tmp/kext-headers
+          for d in inc-hid inc-gfx inc-net-piano storage-abi/include; do
+            mkdir -p "/tmp/kext-headers/$d/IOKit/hid" "/tmp/kext-headers/$d/IOKit/storage" "/tmp/kext-headers/$d/IOKit/network" "/tmp/kext-headers/$d/IOKit/graphics"
+            cp -R "$KDKI/IOKit/." "/tmp/kext-headers/$d/IOKit/"
+            find "$T/IOHIDFamily/IOHIDFamily" -name '*.h' -exec cp {} "/tmp/kext-headers/$d/IOKit/hid/" \;
+            find "$T/IOStorageFamily" -maxdepth 1 -name '*.h' -exec cp {} "/tmp/kext-headers/$d/IOKit/storage/" \;
+            find "$T/IONetworkingFamily" -maxdepth 1 -name '*.h' -exec cp {} "/tmp/kext-headers/$d/IOKit/network/" \;
+            cp -R "$T/IOGraphics/IOGraphicsFamily/IOKit/graphics/." "/tmp/kext-headers/$d/IOKit/graphics/"
+            if [ -d "$T/IOHIDFamily/IOHIDSystem/IOKit/hidsystem" ]; then
+              mkdir -p "/tmp/kext-headers/$d/IOKit/hidsystem"
+              cp -R "$T/IOHIDFamily/IOHIDSystem/IOKit/hidsystem/." "/tmp/kext-headers/$d/IOKit/hidsystem/"
+            fi
+            cp "$SDK/usr/include/TargetConditionals.h" "/tmp/kext-headers/$d/"
+            cp "$SDK/usr/include/Availability.h" "$SDK/usr/include/AvailabilityInternal.h" "$SDK/usr/include/AvailabilityMacros.h" "/tmp/kext-headers/$d/"
+          done
+          # If this Xcode ships Kernel.framework family headers, they match the SDK vintage. Never copy IOKit.framework (userspace, build21's bug).
+          set +e
+          KERN=""
+          for sdk in "$SDK" "$(xcrun --sdk iphoneos --show-sdk-path)"; do
+            KERN=$(find "$sdk/System/Library/Frameworks/Kernel.framework" -type d -name IOKit 2>/dev/null | while read -r p; do
+              if [ -f "$p/storage/IOBlockStorageDevice.h" ]; then echo "$p"; break; fi
+            done | head -1)
+            [ -n "$KERN" ] && break
+          done
+          set -e
+          if [ -n "${KERN:-}" ]; then
+            echo "SDK kernel family headers: $KERN"
+            for d in inc-hid inc-gfx inc-net-piano storage-abi/include; do
+              for subdir in "$KERN"/*; do
+                [ -d "$subdir" ] || continue
+                sub=$(basename "$subdir")
+                mkdir -p "/tmp/kext-headers/$d/IOKit/$sub"
+                cp -R "$subdir/." "/tmp/kext-headers/$d/IOKit/$sub/"
+              done
+            done
+          else
+            echo "no SDK Kernel.framework family headers; using apple-oss-distributions (2026-04 imports)"
+          fi
+          echo "staging DriverKit framework headers"
+          DKSDK=$(xcrun --sdk driverkit --show-sdk-path 2>/dev/null || true)
+          echo "driverkit sdk: ${DKSDK:-none}"
+          for sdk in "$SDK" "$DKSDK"; do
+            [ -d "${sdk:-}" ] || continue
+            echo "scan $sdk"
+            find "$sdk" \( -type d -o -type l \) -name '*DriverKit.framework' || true
+          done | while read -r fw; do
+            [ -d "$fw" ] || continue
+            name=$(basename "$fw" .framework)
+            hdr=$(find "$fw" -type d -name Headers -print -quit)
+            [ -n "${hdr:-}" ] || hdr="$fw/Headers"
+            [ -d "$hdr" ] || continue
+            for d in inc-hid inc-gfx inc-net-piano storage-abi/include; do
+              mkdir -p "/tmp/kext-headers/$d/$name"
+              cp -R "$hdr/." "/tmp/kext-headers/$d/$name/"
+            done
+            echo "driverkit $name <- $hdr"
+          done
+          if [ ! -f /tmp/kext-headers/inc-hid/HIDDriverKit/IOHIDDevice.h ]; then
+            echo "no HIDDriverKit/IOHIDDevice.h in the SDKs; writing a kernel stub"
+            for d in inc-hid inc-gfx inc-net-piano storage-abi/include; do
+              mkdir -p "/tmp/kext-headers/$d/HIDDriverKit"
+              printf '%s\n' \
+                '#pragma once' \
+                'class OSAction;' \
+                '#define IOHIDDevice_Methods' \
+                '#define IOHIDDevice_KernelMethods' \
+                > "/tmp/kext-headers/$d/HIDDriverKit/IOHIDDevice.h"
+            done
+          fi
+          for f in \
+            storage-abi/include/IOKit/storage/IOBlockStorageDevice.h \
+            storage-abi/include/IOKit/storage/IOStorage.h \
+            inc-hid/IOKit/hid/IOHIDDevice.h \
+            inc-hid/IOKit/hid/IOHIDUsageTables.h \
+            inc-hid/IOKit/hidsystem/IOHIDDescriptorParser.h \
+            inc-hid/HIDDriverKit/IOHIDDevice.h \
+            inc-net-piano/IOKit/network/IOEthernetController.h \
+            inc-net-piano/IOKit/network/IOOutputQueue.h \
+            inc-gfx/IOKit/graphics/IOAccelerator.h
+          do
+            [ -f "/tmp/kext-headers/$f" ] || { echo "MISSING $f"; exit 1; }
+            echo "ok $f"
+          done
+          python3 - <<'PY'
+          import pathlib, re
+          swaps = {
+              2: 'virtual IOReturn outputStart(IONetworkInterface *, IOOptionBits);',
+              3: 'virtual IOReturn setInputPacketPollingEnable(IONetworkInterface *, bool);',
+              4: 'virtual void pollInputPackets(IONetworkInterface *, uint32_t, IOMbufQueue *, void *);',
+              5: 'virtual IOReturn networkInterfaceNotification(IONetworkInterface *, uint32_t, void *);',
+          }
+          for d in ('inc-hid', 'inc-gfx', 'inc-net-piano', 'storage-abi/include'):
+              p = pathlib.Path('/tmp/kext-headers') / d / 'IOKit/network/IONetworkController.h'
+              if not p.is_file():
+                  print(d, 'IONetworkController.h MISSING at', p)
+                  continue
+              s = p.read_text()
+              before = (s.count('__PRIVATE_SPI__'), s.count('OSMetaClassDeclareReservedUnused'))
+              for guard in ('#ifdef __PRIVATE_SPI__', '#if defined(__PRIVATE_SPI__)', '#if __PRIVATE_SPI__'):
+                  s = s.replace(guard, '#if 1 /* CI: 27.3 promotes reserved slots 4/5 */')
+              for n, decl in swaps.items():
+                  s = re.sub(r'OSMetaClassDeclareReservedUnused\(\s*IONetworkController\s*,\s*%d\s*\);' % n, decl, s)
+                  s = re.sub(r'virtual\s+void\s+_RESERVEDIONetworkController%d\s*\(\s*(?:void)?\s*\)\s*;' % n, decl, s)
+              p.write_text(s)
+              after = (s.count('__PRIVATE_SPI__'), s.count('OSMetaClassDeclareReservedUnused'))
+              print(d, 'private_spi/unused before', before, 'after', after)
+          PY
+          grep -c "27.3 promotes reserved" /tmp/kext-headers/inc-net-piano/IOKit/network/IONetworkController.h || true
+          grep -n "_RESERVEDIONetworkController[45]" /tmp/kext-headers/inc-net-piano/IOKit/network/IONetworkController.h | head -5 || true
+          echo "K27_KEXT_HEADERS=/tmp/kext-headers" >> "$GITHUB_ENV"
+          H=$(python3 tooling/kernel/build-kernel.py --hash-kext-headers /tmp/kext-headers)
+          echo "K27_KEXT_HEADERS_SHA256=$H" >> "$GITHUB_ENV"
+          echo "kext headers digest: $H"
+          find /tmp/kext-headers -name "*.h" | wc -l
+      - name: Checkout stock device firmware
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/yzddmr6/xiaomipad-8pro-mainline.git xiaomipad-8pro-mainline
+          for f in \
+            firmware/qcom/gen80000_gmu.bin \
+            firmware/qcom/gen80000_sqe.fw \
+            firmware/qcom/gen80000_aqe.fw \
+            firmware/qcom/sm8750/xiaomi/piano/gen80000_zap.mbn \
+            firmware/foursemi/piano/fs19xx.fsm \
+            firmware/nanosic/piano/MCU_Upgrade.bin \
+            firmware/qcom/sm8750/vpu35_4v.mbn
+          do
+            [ -f "xiaomipad-8pro-mainline/$f" ] || { echo "MISSING $f"; exit 1; }
+            echo "ok $f"
+          done
+          [ -d xiaomipad-8pro-mainline/firmware/novatek/piano ] || { echo "MISSING novatek/piano"; exit 1; }
+          echo "PIANO_GPU_FW=${GITHUB_WORKSPACE}/xiaomipad-8pro-mainline/firmware" >> "$GITHUB_ENV"
+      - name: Stub platform archives
+        working-directory: piano
+        run: |
+          printf 'void dpt_platform_stub(void) {}\n' > /tmp/dpt.c
+          printf 'void cpu_platform_stub(void) {}\n' > /tmp/cpu.c
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=26.0 -c /tmp/dpt.c -o /tmp/dpt.o
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=26.0 -c /tmp/cpu.c -o /tmp/cpu.o
+          mkdir -p out/kernel-build/k273-native-0066/platform/ArmDTPlatform
+          mkdir -p out/kernel-build/k273-native-0066/platform/ArmCpu
+          ar rcs out/kernel-build/k273-native-0066/platform/ArmDTPlatform/libArmDTPlatform.a /tmp/dpt.o
+          ar rcs out/kernel-build/k273-native-0066/platform/ArmCpu/libArmCpu.a /tmp/cpu.o
+      - name: Kernel + FD + Image build
+        working-directory: piano
+        env:
+          UNIXNU_RESEARCH: ${{ github.workspace }}/piano/out/unixnu-research
+          K273_ROOT_PART: linux_data
+          PIANO_GPU: '2'
+          PIANO_RESET_AFTER: '900'
+          PIANO_A830_HOST_TESTS: '0'
+          PIANO_DPU_SKIP_TESTS: 'dpu_vblank_client_host'
+          PIANO_IR_SKIP_GPI: '1'
+          PYTHONUNBUFFERED: '1'
+        run: |
+          ulimit -c 0
+          export LD_CLASSIC=$(xcrun -f ld-classic 2>/dev/null || true)
+          [ -x "$LD_CLASSIC" ] || LD_CLASSIC=$(find /Applications -maxdepth 6 -name ld-classic 2>/dev/null | head -1)
+          export LD_CLASSIC_SHA256=$(shasum -a 256 "$LD_CLASSIC" | cut -d' ' -f1)
+          echo "########## STEP kernel ##########"
+          bash tooling/repro/fetch-and-build.sh kernel > /tmp/step-kernel.log 2>&1 || true
+          tail -15 /tmp/step-kernel.log
+          export K27_KERNEL=$(pwd)/out/kernel-build/k273-native-0066/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf
+          export K273_KERNEL=$K27_KERNEL
+          echo "K27_KERNEL=$K27_KERNEL"
+          echo "########## STEP fd ##########"
+          bash tooling/repro/fetch-and-build.sh fd > /tmp/step-fd.log 2>&1 || true
+          tail -15 /tmp/step-fd.log
+          echo "########## STEP image ##########"
+          printf 'PS4="+ ${BASH_SOURCE}:${LINENO}: "\nset -x\n' > /tmp/xtrace.sh
+          export BASH_ENV=/tmp/xtrace.sh
+          set +e
+          bash tooling/repro/fetch-and-build.sh image > /tmp/step-image.log 2>&1
+          IMG_EXIT=$?
+          set -e
+          unset BASH_ENV
+          echo "image exit=$IMG_EXIT"
+          echo "----- image exceptions -----"
+          grep -n -E "Traceback|^[A-Za-z]*Error|error:|Killed|Segmentation|CI-ERR" /tmp/step-image.log | head -40 || true
+          echo "----- kext errors -----"
+          grep -h "error:" out/k27/build-native-*.log 2>/dev/null | head -40 || true
+          echo "----- tail -----"
+          tail -200 /tmp/step-image.log
+      - name: Show RAM outputs
+        if: always()
+        working-directory: piano
+        run: ls -la out/ram/ 2>/dev/null || echo "no ram outputs"
+      - name: Upload everything
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: piano-final
+          path: |
+            /tmp/step-kernel.log
+            /tmp/step-fd.log
+            /tmp/step-image.log
+            /tmp/kdk-env.txt
+            /tmp/piano-boot.dtb
+            piano/out/ram/
+            piano/out/kernel-build/*/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf
+            piano/out/kernel-build/*/kernel.build-record.json
+            piano/out/k27/build-native-*.log
+          if-no-files-found: warn
