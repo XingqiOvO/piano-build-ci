@@ -231,17 +231,13 @@ jobs:
             echo "no HIDDriverKit/IOHIDDevice.h in the SDKs; writing a kernel stub"
             for d in inc-hid inc-gfx inc-net-piano storage-abi/include; do
               mkdir -p "/tmp/kext-headers/$d/HIDDriverKit"
-              cat > "/tmp/kext-headers/$d/HIDDriverKit/IOHIDDevice.h" <<'EOF'
-#pragma once
-/* CI: IOHIDFamily's kernel header includes this unconditionally.
-   Xcode 26's macOS and DriverKit SDKs do not ship the generated header.
-   Report types live in IOHIDDeviceTypes.h. This only supplies the two
-   names the kernel class declaration uses from DriverKit. */
-class OSAction;
-#ifndef OSDeclareDefaultStructorsWithDispatch
-#define OSDeclareDefaultStructorsWithDispatch(className) OSDeclareDefaultStructors(className)
-#endif
-EOF
+              printf '%s\n' \
+                '#pragma once' \
+                'class OSAction;' \
+                '#ifndef OSDeclareDefaultStructorsWithDispatch' \
+                '#define OSDeclareDefaultStructorsWithDispatch(className) OSDeclareDefaultStructors(className)' \
+                '#endif' \
+                > "/tmp/kext-headers/$d/HIDDriverKit/IOHIDDevice.h"
             done
           fi
           for f in \
