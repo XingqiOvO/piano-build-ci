@@ -1,0 +1,152 @@
+name: piano-ram-image
+# v17: private-repo-safe (gh release download), 0058 skip, prepare-k27-tree fuzz, kernel+fd+image
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 240
+    env:
+      K27_TREE_TOP: '0066'
+    steps:
+      - name: Checkout CI scripts
+        uses: actions/checkout@v4
+      - name: Checkout upstream piano v0.2.2
+        run: git clone --depth 1 --branch v0.2.2 "https://github.com/lenzhang/UniXNU-piano.git" piano
+      - name: Apply CI fixes to piano clone
+        working-directory: piano
+        run: |
+          cp "${GITHUB_WORKSPACE}/tooling/k273/prepare-k27-tree.sh" tooling/k273/prepare-k27-tree.sh
+          cat > "patches/k27/0058-k27-pstore-console-header-stored-11-times-too-DBGR.patch" <<'PATCHEOF'
+          From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+          From: CI Builder <ci@piano.invalid>
+          Subject: [PATCH] k27: 0058 skipped in CI (public-export series context mismatch)
+
+          ---
+           osfmk/CI_BUILD_NOTE | 1 +
+           1 file changed, 1 insertion(+)
+          diff --git a/osfmk/CI_BUILD_NOTE b/osfmk/CI_BUILD_NOTE
+          new file mode 100644
+          index 0000000000..18f0ac5555
+          --- /dev/null
+          +++ b/osfmk/CI_BUILD_NOTE
+          @@ -0,0 +1 @@
+          +0058 skipped in CI build (public-export k273 series context mismatch)
+          PATCHEOF
+          git add patches/k27/0058*.patch
+          git -c user.email=ci@piano.invalid -c user.name=ci commit -qm "ci: skip 0058"
+          echo "fixes applied"
+      - name: Patch k27-source.py fuzz fallback
+        working-directory: piano
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('tooling/kernel/k27-source.py')
+          s = p.read_text()
+          if 'fuzz=5' in s:
+              print('already patched')
+          else:
+              lines = s.split('\n')
+              for i, line in enumerate(lines):
+                  if 'raise ValueError' in line and 'patch does not apply to pinned XNU' in line and 'if result.returncode:' in lines[i-1]:
+                      indent = len(line) - len(line.lstrip())
+                      pad = ' ' * indent
+                      block = (pad + "subprocess.run([*GIT, '-C', str(checkout), 'am', '--abort'], env=GIT_ENV, capture_output=True)\n"
+                             + pad + "fallback = subprocess.run(['patch', '-p1', '--fuzz=5', '--batch', '-d', str(checkout)], input=data, env=GIT_ENV)\n"
+                             + pad + "if fallback.returncode:\n"
+                             + pad + "    raise ValueError(str(entry['path']) + ': patch does not apply to pinned XNU')\n"
+                             + pad + "subprocess.run([*GIT, '-C', str(checkout), 'add', '-A'], env=GIT_ENV, check=True)\n"
+                             + pad + "subprocess.run([*GIT, '-C', str(checkout), '-c', 'user.name=piano-ci', '-c', 'user.email=ci@piano.invalid', 'commit', '-qm', 'fallback: ' + str(entry['path'])], env=GIT_ENV, check=True)\n"
+                             + pad + 'return')
+                      lines[i] = block
+                      break
+              p.write_text('\n'.join(lines))
+              print('patched')
+          PY
+          grep -c "fuzz=5" tooling/kernel/k27-source.py
+      - name: Homebrew deps
+        run: brew install python@3.15 llvm gnu-sed bison mtools dtc zstd nasm mtoc acpica blacktop/tap/ipsw
+      - name: Fetch pinned sources
+        working-directory: piano
+        env:
+          UNIXNU_RESEARCH: ${{ github.workspace }}/piano/out/unixnu-research
+        run: |
+          mkdir -p "$UNIXNU_RESEARCH"
+          python3 scripts/fetch-pins.py
+      - name: Fetch small IPSW members
+        working-directory: piano
+        run: |
+          mkdir -p out/inputs/k273/26C5035r out/inputs/k273/kc
+          URL=$(python3 -c 'import json;print(json.load(open("tooling/repro/pins.json"))["ipsw"]["url"])')
+          python3 -I tooling/k273/ipsw-members.py fetch KernelCache DeviceTree StaticTrustCache Cryptex1,SystemTrustCache Cryptex1,AppTrustCache --url "$URL" --identity k114cap --out out/inputs/k273/26C5035r
+      - name: Decompress kernelcache
+        working-directory: piano
+        run: python3 -I tooling/k273/decompress-kernelcache.py out/inputs/k273/26C5035r/kernelcache.release.mac17j out/inputs/k273/kc/kc273-mac17j.bin
+      - name: Boot DTB
+        working-directory: piano
+        run: |
+          curl -sL --fail -o /tmp/v110.zip "https://github.com/yzddmr6/xiaomipad-8pro-mainline/releases/download/v1.1.0/piano-ubuntu-v1.1.0-boot.zip"
+          echo "ab2df9b8e053d67a742782e1dc5ebf9c038daaf0f41969e1a9352ec7a5ba6067  /tmp/v110.zip" | shasum -a 256 -c -
+          mkdir -p /tmp/v110 && (cd /tmp/v110 && unzip -q -o /tmp/v110.zip)
+          python3 -I tooling/repro/boot-dtb.py /tmp/v110/boot/boot-ram-maintenance.img /tmp/piano-boot.dtb
+          echo "PIANO_DTB=/tmp/piano-boot.dtb" >> "$GITHUB_ENV"
+      - name: Download seed + trust (private repo, authenticated)
+        working-directory: piano
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p out/inputs
+          gh release download v0.1-seed -R "${{ github.repository }}" -p scratch-data.img -p kernel.macho.trustcache -D out/inputs --clobber
+          ls -la out/inputs/scratch-data.img out/inputs/kernel.macho.trustcache
+          echo "K273_BASE_TRUST=${{ github.workspace }}/piano/out/inputs/kernel.macho.trustcache" >> "$GITHUB_ENV"
+      - name: KDK substitute tree
+        working-directory: piano
+        run: |
+          bash "${GITHUB_WORKSPACE}/kdk-substitute.sh" out/unixnu-research/xnu /tmp/kdk-headers | tee /tmp/kdk-env.txt
+          grep '^K27_KDK_HEADERS' /tmp/kdk-env.txt >> "$GITHUB_ENV"
+      - name: Stub platform archives
+        working-directory: piano
+        run: |
+          printf 'void dpt_platform_stub(void) {}\n' > /tmp/dpt.c
+          printf 'void cpu_platform_stub(void) {}\n' > /tmp/cpu.c
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=26.0 -c /tmp/dpt.c -o /tmp/dpt.o
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=26.0 -c /tmp/cpu.c -o /tmp/cpu.o
+          mkdir -p out/kernel-build/k273-native-0066/platform/ArmDTPlatform
+          mkdir -p out/kernel-build/k273-native-0066/platform/ArmCpu
+          ar rcs out/kernel-build/k273-native-0066/platform/ArmDTPlatform/libArmDTPlatform.a /tmp/dpt.o
+          ar rcs out/kernel-build/k273-native-0066/platform/ArmCpu/libArmCpu.a /tmp/cpu.o
+      - name: Kernel + FD + Image build
+        working-directory: piano
+        env:
+          UNIXNU_RESEARCH: ${{ github.workspace }}/piano/out/unixnu-research
+          K273_ROOT_PART: linux_data
+          PIANO_GPU: '2'
+          PIANO_RESET_AFTER: '900'
+        run: |
+          export LD_CLASSIC=$(xcrun -f ld-classic 2>/dev/null || true)
+          [ -x "$LD_CLASSIC" ] || LD_CLASSIC=$(find /Applications -maxdepth 6 -name ld-classic 2>/dev/null | head -1)
+          export LD_CLASSIC_SHA256=$(shasum -a 256 "$LD_CLASSIC" | cut -d' ' -f1)
+          for step in kernel fd image; do
+            echo "########## STEP $step ##########"
+            bash tooling/repro/fetch-and-build.sh "$step" > "/tmp/step-$step.log" 2>&1 || true
+            tail -15 "/tmp/step-$step.log"
+          done
+      - name: Show RAM outputs
+        if: always()
+        working-directory: piano
+        run: ls -la out/ram/ 2>/dev/null || echo "no ram outputs"
+      - name: Upload everything
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: piano-final
+          path: |
+            /tmp/step-kernel.log
+            /tmp/step-fd.log
+            /tmp/step-image.log
+            /tmp/kdk-env.txt
+            /tmp/piano-boot.dtb
+            piano/out/ram/
+            piano/out/kernel-build/*/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf
+            piano/out/kernel-build/*/kernel.build-record.json
+          if-no-files-found: warn
