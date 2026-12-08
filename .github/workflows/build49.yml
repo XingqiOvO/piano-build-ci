@@ -241,7 +241,7 @@ jobs:
           PY
           grep -n "piano_halt_claim" tooling/kernel/k27-source.py | head
       - name: Homebrew deps
-        run: brew install python@3.15 llvm lld gnu-sed bison mtools dtc zstd nasm mtoc acpica ffmpeg blacktop/tap/ipsw
+        run: brew install python@3.15 llvm lld gnu-sed bison mtools dtc zstd nasm mtoc acpica ffmpeg coreutils blacktop/tap/ipsw
       - name: Fetch pinned sources
         working-directory: piano
         env:
@@ -450,6 +450,10 @@ jobs:
       - name: Setup Ubuntu release host-tools (mkbootimg)
         run: |
           set -euo pipefail
+          # fetch-aosp-mkbootimg.sh calls GNU sha256sum. Homebrew coreutils ships it as gsha256sum;
+          # the unprefixed name lives in gnubin.
+          export PATH="$(brew --prefix coreutils)/libexec/gnubin:$PATH"
+          command -v sha256sum
           git clone -q --depth 1 https://github.com/yzddmr6/xiaomipad-8pro-mainline.git xmm
           sh xmm/tools/fetch-aosp-mkbootimg.sh
           mkdir -p "$HOME/Downloads/XiaomiPad8Pro-Ubuntu/v1.1.0/host-tools"
