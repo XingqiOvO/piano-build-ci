@@ -1,0 +1,13 @@
+name: probe-xlarge
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: macos-latest-xlarge
+    timeout-minutes: 10
+    steps:
+      - name: Identify runner
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcrun -f ld-classic || true
