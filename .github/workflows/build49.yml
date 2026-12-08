@@ -265,7 +265,10 @@ jobs:
           echo "ab2df9b8e053d67a742782e1dc5ebf9c038daaf0f41969e1a9352ec7a5ba6067  /tmp/v110.zip" | shasum -a 256 -c -
           mkdir -p /tmp/v110 && (cd /tmp/v110 && unzip -q -o /tmp/v110.zip)
           python3 -I tooling/repro/boot-dtb.py /tmp/v110/boot/boot-ram-maintenance.img /tmp/piano-boot.dtb
-          echo "PIANO_DTB=/tmp/piano-boot.dtb" >> "$GITHUB_ENV"
+          mkdir -p out/inputs
+          cp /tmp/piano-boot.dtb out/inputs/piano-boot.dtb
+          test -s out/inputs/piano-boot.dtb
+          echo "PIANO_DTB=${{ github.workspace }}/piano/out/inputs/piano-boot.dtb" >> "$GITHUB_ENV"
       - name: Download seed + trust (private repo, authenticated)
         working-directory: piano
         env:
@@ -513,6 +516,8 @@ jobs:
           tail -40 out/k27/build-turnip-a830.log 2>/dev/null || true
           echo "----- tail -----"
           tail -200 /tmp/step-image.log
+          test -s out/ram/boot-piano-macos-ram-A-bundled.img
+          test "$IMG_EXIT" -eq 0
       - name: Show RAM outputs
         if: always()
         working-directory: piano
@@ -533,4 +538,6 @@ jobs:
             piano/out/kernel-build/*/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf
             piano/out/kernel-build/*/kernel.build-record.json
             piano/out/k27/*.log
+            piano/out/k27/kc-k27-native.bin
+            piano/out/adt/
           if-no-files-found: warn
