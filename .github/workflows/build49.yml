@@ -450,17 +450,20 @@ jobs:
       - name: Setup Ubuntu release host-tools (mkbootimg)
         run: |
           set -euo pipefail
-          # fetch-aosp-mkbootimg.sh calls GNU sha256sum. Homebrew coreutils ships it as gsha256sum;
-          # the unprefixed name lives in gnubin.
+          # googlesource +archive gzip is not reproducible, so xmm's tarball pin never matches.
+          # This vendored archive was checked locally: the two scripts match the Ubuntu v1.1.0 pins.
           export PATH="$(brew --prefix coreutils)/libexec/gnubin:$PATH"
           command -v sha256sum
-          git clone -q --depth 1 https://github.com/yzddmr6/xiaomipad-8pro-mainline.git xmm
-          sh xmm/tools/fetch-aosp-mkbootimg.sh
-          mkdir -p "$HOME/Downloads/XiaomiPad8Pro-Ubuntu/v1.1.0/host-tools"
-          rm -rf "$HOME/Downloads/XiaomiPad8Pro-Ubuntu/v1.1.0/host-tools/aosp-mkbootimg-prefetched"
-          cp -R xmm/tools/local/aosp-mkbootimg "$HOME/Downloads/XiaomiPad8Pro-Ubuntu/v1.1.0/host-tools/aosp-mkbootimg-prefetched"
-          ls -la "$HOME/Downloads/XiaomiPad8Pro-Ubuntu/v1.1.0/host-tools/aosp-mkbootimg-prefetched/" | head -8
-          shasum -a 256 "$HOME/Downloads/XiaomiPad8Pro-Ubuntu/v1.1.0/host-tools/aosp-mkbootimg-prefetched/mkbootimg.py"
+          arc="${GITHUB_WORKSPACE}/host-tools/aosp-mkbootimg-954bc3ea.tar.gz"
+          printf '%s  %s\n' 89fd85e618a8c08f4b7e00a0d34e2f29bce085d4a3086b85b8d755a737855004 "$arc" | sha256sum --check
+          dest="$HOME/Downloads/XiaomiPad8Pro-Ubuntu/v1.1.0/host-tools/aosp-mkbootimg-prefetched"
+          rm -rf "$dest"
+          mkdir -p "$dest"
+          tar -xzf "$arc" -C "$dest"
+          printf '%s  %s\n' 37d84b3d162e0bc62e36c1f4e1c63c85ea0caa9f29be023eb2f8efe006ad948c "$dest/mkbootimg.py" | sha256sum --check
+          printf '%s  %s\n' 06b54dd9a07c5281778e29e234e76f6e3faee8bf0c904a5ef88fdee30eeed12e "$dest/unpack_bootimg.py" | sha256sum --check
+          python3 "$dest/mkbootimg.py" --help >/dev/null
+          ls -la "$dest" | head -8
       - name: Kernel + FD + Image build
         working-directory: piano
         env:
