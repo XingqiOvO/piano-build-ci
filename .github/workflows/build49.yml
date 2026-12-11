@@ -12,7 +12,12 @@ jobs:
       - name: Checkout CI scripts
         uses: actions/checkout@v4
       - name: Checkout upstream piano v0.2.2
-        run: git clone --depth 1 --branch v0.2.2 "https://github.com/lenzhang/UniXNU-piano.git" piano
+        run: |
+          git init -q piano && cd piano
+          git remote add origin "https://github.com/lenzhang/UniXNU-piano.git"
+          git fetch -q --depth 1 origin db63836ae7da5cd70731462f93905010d8fcd364
+          git checkout -q FETCH_HEAD
+          echo "piano at $(git rev-parse HEAD) — 62 commits past the v0.2.2 tag, includes the display fixes"
       - name: Apply CI fixes to piano clone
         working-directory: piano
         run: |
