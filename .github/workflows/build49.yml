@@ -22,6 +22,22 @@ jobs:
         working-directory: piano
         run: |
           cp "${GITHUB_WORKSPACE}/tooling/k273/prepare-k27-tree.sh" tooling/k273/prepare-k27-tree.sh
+          python3 - <<'EOF'
+          from pathlib import Path
+          # The 28-kext set overflows the Apple __TEXT_EXEC range by exactly one 16 KiB page
+          # (ours 0xad4000 vs 0xad0000 available). Only __TEXT_EXEC needs less padding.
+          p = Path('tooling/kc/kc_layout.py')
+          s = p.read_text()
+          old = "reserved = {name: round_page(size + (GROWTH if name in GROWABLE else 0)) for name, size in sizes.items()}"
+          new = "reserved = {name: round_page(size + (0x8000 if name == '__TEXT_EXEC' else (GROWTH if name in GROWABLE else 0))) for name, size in sizes.items()}"
+          if "__TEXT_EXEC' else (GROWTH" in s:
+              print('layout growth already patched')
+          elif old not in s:
+              raise SystemExit('layout growth anchor missing')
+          else:
+              p.write_text(s.replace(old, new, 1))
+              print('layout growth patched: __TEXT_EXEC padding 0x10000 -> 0x8000')
+          EOF
           cat > "patches/k27/0058-k27-pstore-console-header-stored-11-times-too-DBGR.patch" <<'PATCHEOF'
           From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
           From: CI Builder <ci@piano.invalid>
