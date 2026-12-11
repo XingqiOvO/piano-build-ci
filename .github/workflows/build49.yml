@@ -185,7 +185,7 @@ jobs:
           old = '  tooling/k27/build-native-$b.sh > "out/k27/build-native-$b.log" 2>&1 || { tail -20 "out/k27/build-native-$b.log" >&2; exit 1; }\n'
           new = ('  tooling/k27/build-native-$b.sh > "out/k27/build-native-$b.log" 2>&1 || { '
                  'echo "CI-KEXT-FAIL $k" >&2; '
-                 '{ grep -n -E "error:|Error|Traceback|CI-KEXT" "out/k27/build-native-$b.log" | head -20 >&2 || true; }; '
+                 '{ tail -80 "out/k27/build-native-$b.log" >&2 || true; }; '
                  'tail -20 "out/k27/build-native-$b.log" >&2; exit 1; }\n')
           if 'CI-KEXT-FAIL' in s:
               print('kext-fail already patched')
