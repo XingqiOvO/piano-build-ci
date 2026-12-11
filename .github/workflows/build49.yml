@@ -54,7 +54,8 @@ jobs:
           
           OLD = "        starts['__TEXT_EXEC'] = starts['__KLD'] - reserved['__TEXT_EXEC']"
           NEW = ("        starts['__TEXT_EXEC'] = self.place_exec(reserved['__TEXT_EXEC'], data_hi)\n"
-                 "        starts['__KLD'] = round_page(starts['__TEXT_EXEC'] + reserved['__TEXT_EXEC'])\n"
+                 "        # the link grows __TEXT_EXEC past its reservation by up to a page, so keep one 64 KiB clear\n"
+                 "        starts['__KLD'] = round_page(starts['__TEXT_EXEC'] + reserved['__TEXT_EXEC'] + 0x10000)\n"
                  "        starts['__LAST'] = round_page(starts['__KLD'] + reserved['__KLD'])")
           REGION_OLD = "            '__TEXT_EXEC': exec_range, '__KLD': exec_range, '__LAST': exec_range,"
           REGION_NEW = ("            '__TEXT_EXEC': (exec_range[0], data[0]),\n"
