@@ -22,31 +22,40 @@ jobs:
         working-directory: piano
         run: |
           cp "${GITHUB_WORKSPACE}/tooling/k273/prepare-k27-tree.sh" tooling/k273/prepare-k27-tree.sh
-          python3 - <<'PYFIX'
+          python3 - <<'PYKLD'
+          """Let the relinked kernel use the empty 4 MiB gap after Apple's __KLD.
+          
+          Apple's own kernel leaves __TEXT_EXEC bounded by a fixed __KLD at 0x549c000, and the gap
+          0x54ac000..0x58a4000 (before __KLDDATA) is unused. Our kernel is ~80 KiB larger than Apple's,
+          which overflows that window by one 16 KiB page; keeping __cstring in __TEXT instead overflows
+          __TEXT. Both windows are simply too small for a custom kernel, so place __KLD and __LAST right
+          after the exec segment and let the checker accept the gap.
+          """
           import pathlib
+          
           p = pathlib.Path('tooling/kc/kc_layout.py')
           s = p.read_text()
           
-          old_sizes = "cstring = sum(sec['size'] for sec in segments['__TEXT']['sections'] if sec['name'] == '__cstring')"
-          new_sizes = "cstring = 0  # CI probe: keep __cstring inside __TEXT; moving it into __TEXT_EXEC overflows Apple's window by 16 KiB"
+          old_exec = "        starts['__TEXT_EXEC'] = starts['__KLD'] - reserved['__TEXT_EXEC']"
+          new_exec = ("        starts['__TEXT_EXEC'] = self.top['__TEXT_EXEC'][0]\n"
+                      "        starts['__KLD'] = round_page(starts['__TEXT_EXEC'] + reserved['__TEXT_EXEC'])\n"
+                      "        starts['__LAST'] = round_page(starts['__KLD'] + reserved['__KLD'])")
           
-          if new_sizes in s:
-              print('cstring sizing already disabled')
-          elif old_sizes not in s:
-              raise SystemExit('cstring sizing anchor missing')
+          old_regions = "            '__TEXT_EXEC': exec_range, '__KLD': exec_range, '__LAST': exec_range,"
+          new_regions = ("            '__TEXT_EXEC': (exec_range[0], data[0]),\n"
+                         "            '__KLD': (exec_range[0], data[0]), '__LAST': (exec_range[0], data[0]),")
+          
+          if new_exec in s and new_regions in s:
+              print('kld relocation already applied')
           else:
-              s = s.replace(old_sizes, new_sizes, 1)
-              print('cstring sizing disabled')
-          
-          old_flag = "{RENAME_CSTRING} {flags}"
-          if old_flag not in s:
-              print('rename flag already gone')
-          else:
-              s = s.replace(old_flag, "{flags}", 1)
-              print('cstring rename flag dropped')
-          
-          p.write_text(s)
-          PYFIX
+              if old_exec not in s:
+                  raise SystemExit('exec anchor missing')
+              if old_regions not in s:
+                  raise SystemExit('region anchor missing')
+              s = s.replace(old_exec, new_exec, 1).replace(old_regions, new_regions, 1)
+              p.write_text(s)
+              print('kld relocation applied: __KLD/__LAST follow __TEXT_EXEC, gap accepted')
+          PYKLD
           cat > "patches/k27/0058-k27-pstore-console-header-stored-11-times-too-DBGR.patch" <<'PATCHEOF'
           From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
           From: CI Builder <ci@piano.invalid>
