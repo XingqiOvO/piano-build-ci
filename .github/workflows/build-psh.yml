@@ -3,7 +3,8 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - 'psh/**'
+      - 'tooling/native/pianousb-shell/**'
+      - 'package/include/PianoBootArgs.h'
       - '.github/workflows/build-psh.yml'
 jobs:
   build:
@@ -12,15 +13,16 @@ jobs:
       - uses: actions/checkout@v4
       - name: Compile arm64
         run: |
+          cd tooling/native/pianousb-shell
           uname -m
-          clang -O2 -Wall -Wextra -target arm64-apple-macos13.0 -o psh/pianousb-shell psh/pianousb-shell.c
-          file psh/pianousb-shell
-          codesign -s - -f psh/pianousb-shell || true
-          shasum -a 256 psh/pianousb-shell
-          ls -l psh/pianousb-shell psh/com.unixnu.pianousb-shell.plist
+          clang -O2 -Wall -Wextra -target arm64-apple-macos13.0 -o pianousb-shell pianousb-shell.c
+          file pianousb-shell
+          codesign -s - -f pianousb-shell || true
+          shasum -a 256 pianousb-shell
+          ls -l pianousb-shell com.unixnu.pianousb-shell.plist
       - uses: actions/upload-artifact@v4
         with:
           name: psh
           path: |
-            psh/pianousb-shell
-            psh/com.unixnu.pianousb-shell.plist
+            tooling/native/pianousb-shell/pianousb-shell
+            tooling/native/pianousb-shell/com.unixnu.pianousb-shell.plist
