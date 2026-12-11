@@ -505,6 +505,11 @@ jobs:
           PIANO_GPU: '0'
           PYTHONUNBUFFERED: '1'
         run: |
+          # Desktop bring-up trim: __TEXT_EXEC overflows Apple's range by one 16 KiB page with all 28 kexts.
+          # These 13 do not participate in reaching the login window.
+          grep -vE '^(PianoCamera|PianoSensors|PianoTorch|PianoIR|PianoVideo|PianoDp|PianoWifi|PianoWifiEthernet|PianoAudio|PianoBluetooth|PianoUsbHost|PianoNullEthernet|PianoKeyboard)$'             configs/k27-native-kexts.txt > configs/k27-native-kexts-ci.txt
+          echo "kext list: $(grep -vc '^#' configs/k27-native-kexts-ci.txt) entries"
+          export PIANO_KEXT_LIST=configs/k27-native-kexts-ci.txt
           ulimit -c 0
           export LD_CLASSIC=$(xcrun -f ld-classic 2>/dev/null || true)
           [ -x "$LD_CLASSIC" ] || LD_CLASSIC=$(find /Applications -maxdepth 6 -name ld-classic 2>/dev/null | head -1)
