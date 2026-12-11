@@ -506,23 +506,8 @@ jobs:
           PYTHONUNBUFFERED: '1'
         run: |
           # Desktop bring-up trim: with all 28 kexts __TEXT_EXEC overflows Apple's range by one 16 KiB page.
-          # These 13 do not participate in reaching the login window.
-          python3 - <<'PYTRIM'
-          import pathlib
-          drop = {"PianoCamera","PianoSensors","PianoTorch","PianoIR","PianoVideo","PianoDp",
-                  "PianoWifi","PianoWifiEthernet","PianoAudio","PianoBluetooth","PianoUsbHost",
-                  "PianoNullEthernet","PianoKeyboard"}
-          out = []
-          for line in pathlib.Path("configs/k27-native-kexts.txt").read_text().splitlines():
-              first = line.split("#")[0].split()
-              if first and first[0] in drop:
-                  continue
-              out.append(line)
-          pathlib.Path("configs/k27-native-kexts-ci.txt").write_text("
-".join(out) + "
-")
-          print("trimmed kext list:", sum(1 for l in out if l.split("#")[0].strip()), "entries")
-          PYTRIM
+          grep -vE '^(PianoCamera|PianoSensors|PianoTorch|PianoIR|PianoVideo|PianoDp|PianoWifi|PianoWifiEthernet|PianoAudio|PianoBluetooth|PianoUsbHost|PianoNullEthernet|PianoKeyboard)([[:space:]]|$)' configs/k27-native-kexts.txt > configs/k27-native-kexts-ci.txt
+          echo "kext list: $(grep -vc '^#' configs/k27-native-kexts-ci.txt) entries"
           export PIANO_KEXT_LIST=configs/k27-native-kexts-ci.txt
           ulimit -c 0
           export LD_CLASSIC=$(xcrun -f ld-classic 2>/dev/null || true)
