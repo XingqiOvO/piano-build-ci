@@ -622,12 +622,14 @@ jobs:
           test "$IMG_EXIT" -eq 0
       - name: Verify launchd-dyld-cache-dir reached the kernel collection
         working-directory: piano
+        # Byte search, not strings(1): on the macOS runner strings finds nothing in the fileset collection
+        # although the kernel's __cstring section is in it (run 48980637067 checked that by hand).
         run: |
           status=0
           for k in out/k27/kc-k27-native.bin \
                    out/kernel-build/k273-native-0066/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf; do
             if [ ! -s "$k" ]; then echo "missing: $k"; status=1; continue; fi
-            n=$(strings -a "$k" | grep -c 'launchd-dyld-cache-dir' || true)
+            n=$(LC_ALL=C grep -a -o 'launchd-dyld-cache-dir' "$k" | wc -l | tr -d ' ')
             echo "$k: $n occurrence(s) of launchd-dyld-cache-dir"
             [ "$n" -ge 1 ] || { echo "LAUNCHD-DYLD-CACHE-DIR IS NOT IN $k"; status=1; }
           done
