@@ -14,8 +14,8 @@ jobs:
       - name: Checkout upstream piano v0.2.2
         run: |
           git init -q piano && cd piano
-          git remote add origin "https://github.com/lenzhang/UniXNU-piano.git"
-          git fetch -q --depth 1 origin db63836ae7da5cd70731462f93905010d8fcd364
+          git remote add origin "https://github.com/XingqiOvO/UniXNU-xiaomipad8pro.git"
+          git fetch -q --depth 1 origin preboot
           git checkout -q FETCH_HEAD
           echo "piano at $(git rev-parse HEAD) — 62 commits past the v0.2.2 tag, includes the display fixes"
       - name: Apply CI fixes to piano clone
