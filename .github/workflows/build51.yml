@@ -440,8 +440,9 @@ jobs:
           echo "KDK=$K"
           ls "$K/System/Library/Frameworks/Kernel.framework"
           ls "$K/System/Library/Frameworks/Kernel.framework/Versions/A" 2>/dev/null || true
-          IOKIT=$(find "$K" -type d \( -name iokit -o -name IOKit \) 2>/dev/null | head -1)
-          [ -n "$IOKIT" ] || { echo "no iokit/IOKit dir under $K"; find "$K" -maxdepth 8 -type d -name 'PrivateHeaders' -o -maxdepth 8 -type d -name 'Headers' | head -20; exit 1; }
+          ls -la "$K/System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders" | head -30
+          IOKIT=$(find "$K" \( -name iokit -o -name IOKit \) 2>/dev/null | head -1)
+          [ -n "$IOKIT" ] || { echo "no iokit/IOKit under $K"; find "$K" -maxdepth 9 | grep -i iokit | head -10; exit 1; }
           P=$(dirname "$IOKIT")
           echo "IOKIT=$IOKIT"; echo "P=$P"
           D=/tmp/kdk-headers/System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders
