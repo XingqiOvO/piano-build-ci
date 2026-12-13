@@ -20,14 +20,20 @@ jobs:
           set -euo pipefail
           mkdir -p /tmp/tc && cd /tmp/tc
           gh release download toolchain-27.3-26C60 -R "${GITHUB_REPOSITORY}" --clobber
-          hdiutil attach -nobrowse -readonly -mountpoint /tmp/tc/kdk "Kernel_Debug_Kit_27.3_build_26C60.dmg"
-          sudo installer -pkg "/tmp/tc/kdk/Kernel Debug Kit/KernelDebugKit.pkg" -target /
-          hdiutil detach /tmp/tc/kdk
+          ls -l
+          hdiutil attach -nobrowse "Kernel_Debug_Kit_27.3_build_26C60.dmg" | tee /tmp/kdk-att.txt
+          KDKVOL=$(awk -F'\t' '/^\/dev\//{print $NF}' /tmp/kdk-att.txt | tail -1)
+          echo "KDKVOL=$KDKVOL"
+          [ -d "$KDKVOL/Kernel Debug Kit" ] || { echo "no 'Kernel Debug Kit' on $KDKVOL"; ls "$KDKVOL"; exit 1; }
+          sudo installer -pkg "$KDKVOL/Kernel Debug Kit/KernelDebugKit.pkg" -target /
+          hdiutil detach "$KDKVOL"
           ls -d /Library/Developer/KDKs/*.kdk
-          hdiutil attach -nobrowse -readonly -mountpoint /tmp/tc/clt "Command_Line_Tools_27.3_Release_Candidate.dmg"
-          ls /tmp/tc/clt
-          sudo installer -pkg /tmp/tc/clt/*.pkg -target / || true
-          hdiutil detach /tmp/tc/clt || true
+          hdiutil attach -nobrowse "Command_Line_Tools_27.3_Release_Candidate.dmg" | tee /tmp/clt-att.txt
+          CLTVOL=$(awk -F'\t' '/^\/dev\//{print $NF}' /tmp/clt-att.txt | tail -1)
+          echo "CLTVOL=$CLTVOL"
+          ls -l "$CLTVOL"
+          sudo installer -pkg "$(ls "$CLTVOL"/*.pkg | head -1)" -target / || true
+          hdiutil detach "$CLTVOL" || true
           /Library/Developer/CommandLineTools/usr/bin/clang --version || true
           ld -v || true
       - name: Checkout upstream piano v0.2.2
