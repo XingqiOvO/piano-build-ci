@@ -440,14 +440,16 @@ jobs:
           echo "KDK=$K"
           ls "$K/System/Library/Frameworks/Kernel.framework"
           ls "$K/System/Library/Frameworks/Kernel.framework/Versions/A" 2>/dev/null || true
-          ls -la "$K/System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders" | head -30
-          IOKIT=$(find "$K" \( -name iokit -o -name IOKit \) 2>/dev/null | head -1)
-          [ -n "$IOKIT" ] || { echo "no iokit/IOKit under $K"; find "$K" -maxdepth 9 | grep -i iokit | head -10; exit 1; }
-          P=$(dirname "$IOKIT")
-          echo "IOKIT=$IOKIT"; echo "P=$P"
+          KEY=$(find "$K" -name IOKitKeys.h 2>/dev/null | head -3)
+          echo "IOKitKeys.h candidates:"; echo "$KEY"
+          ONE=$(echo "$KEY" | grep -m1 'IOKit/IOKitKeys.h')
+          [ -n "$ONE" ] || { echo "no iokit/IOKit/IOKitKeys.h under $K"; exit 1; }
+          IOP=$(dirname "$(dirname "$ONE")")
+          echo "IOP=$IOP"
+          ls "$IOP" | head -5
           D=/tmp/kdk-headers/System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders
-          mkdir -p "$D"
-          rsync -a --delete "$P/." "$D/"
+          mkdir -p "$D/iokit"
+          rsync -a --delete "$IOP/" "$D/iokit/"
           find /tmp/kdk-headers -iname '*Tightbeam*' -prune -exec rm -rf {} + 2>/dev/null || true
           OUT=/tmp/kdk-headers python3 - <<'PY' >> /tmp/kdk-digest.txt
           import hashlib, importlib, json, os, sys
