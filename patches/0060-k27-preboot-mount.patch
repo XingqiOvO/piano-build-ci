@@ -1,0 +1,87 @@
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+index ffe7ce0..82a3268 100644
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1005,6 +1005,15 @@ bsd_init(void)
+ 	}
+ #endif /* DEVFS */
+ 
++#if defined(__arm64__)
++	if (rootvnode && strcmp(rootvnode->v_mount->mnt_vfsstat.f_fstypename, "apfs") == 0) {
++		char prebootpath[] = "/System/Volumes/Preboot";
++		int perr = kernel_mount("apfs", NULLVP, NULLVP, prebootpath, rootvnode->v_mount, 0, 0,
++		    KERNEL_MOUNT_PREBOOTVOL, vfs_context_kernel());
++		printf("[piano] Preboot volume at %s: %d\n", prebootpath, perr);
++	}
++#endif
++
+ #if CONFIG_BASESYSTEMROOT
+ #if CONFIG_IMAGEBOOT
+ 	if (bsdmgroot_bootable()) {
+diff --git a/bsd/kern/kern_csr.c b/bsd/kern/kern_csr.c
+index 604f16a..b6eae35 100644
+--- a/bsd/kern/kern_csr.c
++++ b/bsd/kern/kern_csr.c
+@@ -226,6 +226,11 @@ csr_bootstrap(void)
+ 	} else {
+ 		csr_config &= ~CSR_ALLOW_UNAUTHENTICATED_ROOT;
+ 	}
++
++	uint32_t piano_sip = 0;
++	if (PE_parse_boot_argn("lp-sip0", &piano_sip, sizeof(piano_sip))) {
++		csr_config |= piano_sip & ~CSR_ALLOW_APPLE_INTERNAL;
++	}
+ }
+ STARTUP(TUNABLES, STARTUP_RANK_FIRST, csr_bootstrap);
+ 
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+index 942dc24..b8a9c80 100644
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -1741,7 +1741,7 @@ update:
+ 		error = EINVAL;
+ #endif
+ 	} else if ((internal_flags & KERNEL_MOUNT_PREBOOTVOL) || (internal_flags & KERNEL_MOUNT_RECOVERYVOL)) {
+-#if CONFIG_MOUNT_PREBOOTRECOVERY
++#if CONFIG_MOUNT_PREBOOTRECOVERY || defined(__arm64__)
+ 		struct mount *origin_mp = (struct mount*)fsmountargs;
+ 		uint32_t mount_role = 0;
+ 		if (internal_flags & KERNEL_MOUNT_PREBOOTVOL) {
+@@ -7973,6 +7973,37 @@ chflags(__unused proc_t p, struct chflags_args *uap, __unused int32_t *retval)
+ 	return error;
+ }
+ 
++
++int
++fchflagsat(__unused proc_t p, struct fchflagsat_args *uap, __unused int32_t *retval)
++{
++	vnode_t vp;
++	vfs_context_t ctx = vfs_context_current();
++	int error;
++	struct nameidata nd;
++
++	if (uap->atflag & ~AT_SYMLINK_NOFOLLOW) {
++		return EINVAL;
++	}
++	AUDIT_ARG(fflags, uap->flags);
++	NDINIT(&nd, LOOKUP, OP_SETATTR, ((uap->atflag & AT_SYMLINK_NOFOLLOW) ? NOFOLLOW : FOLLOW) | AUDITVNPATH1,
++	    UIO_USERSPACE, uap->path, ctx);
++	error = nameiat(&nd, uap->fd);
++	if (error) {
++		return error;
++	}
++	vp = nd.ni_vp;
++	nameidone(&nd);
++	return chflags1(vp, uap->flags, ctx);
++}
++
++int
++getumask(proc_t p, __unused struct getumask_args *uap, int32_t *retval)
++{
++	*retval = p->p_fd.fd_cmask;
++	return 0;
++}
++
+ /*
+  * Change flags of a file given a file descriptor.
+  */
