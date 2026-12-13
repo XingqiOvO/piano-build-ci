@@ -437,8 +437,13 @@ jobs:
         run: |
           set -euo pipefail
           K=$(ls -d /Library/Developer/KDKs/KDK_27.3*.kdk | head -1)
-          P="$K/System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders"
-          [ -d "$P/iokit" ] || { echo "no $P/iokit"; ls "$K/System/Library/Frameworks"; exit 1; }
+          echo "KDK=$K"
+          find "$K" -maxdepth 6 -name 'Kernel.framework' -o -maxdepth 6 -name 'iokit' -o -maxdepth 6 -name 'IOKit' | head -20
+          IOKIT=$(find "$K" -type d -name iokit | head -1)
+          [ -n "$IOKIT" ] || IOKIT=$(find "$K" -type d -name IOKit -path '*PrivateHeaders*' | head -1)
+          [ -n "$IOKIT" ] || { echo "no iokit dir under $K"; find "$K" -maxdepth 5 -type d | head -40; exit 1; }
+          P=$(dirname "$IOKIT")
+          echo "IOKIT=$IOKIT"; echo "P=$P"
           D=/tmp/kdk-headers/System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders
           mkdir -p "$D"
           rsync -a --delete "$P/." "$D/"
