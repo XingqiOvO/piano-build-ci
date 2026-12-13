@@ -24,8 +24,10 @@ jobs:
           hdiutil attach -nobrowse "Kernel_Debug_Kit_27.3_build_26C60.dmg" | tee /tmp/kdk-att.txt
           KDKVOL=$(awk -F'\t' '/^\/dev\//{print $NF}' /tmp/kdk-att.txt | tail -1)
           echo "KDKVOL=$KDKVOL"
-          [ -d "$KDKVOL/Kernel Debug Kit" ] || { echo "no 'Kernel Debug Kit' on $KDKVOL"; ls "$KDKVOL"; exit 1; }
-          sudo installer -pkg "$KDKVOL/Kernel Debug Kit/KernelDebugKit.pkg" -target /
+          KDKPKG=$(ls "$KDKVOL"/*.pkg 2>/dev/null | head -1)
+          [ -n "$KDKPKG" ] || { echo "no .pkg on $KDKVOL"; ls -l "$KDKVOL"; exit 1; }
+          echo "KDKPKG=$KDKPKG"
+          sudo installer -pkg "$KDKPKG" -target /
           hdiutil detach "$KDKVOL"
           ls -d /Library/Developer/KDKs/*.kdk
           hdiutil attach -nobrowse "Command_Line_Tools_27.3_Release_Candidate.dmg" | tee /tmp/clt-att.txt
